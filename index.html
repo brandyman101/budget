@@ -1954,13 +1954,20 @@
     var lines = text.split(/\r?\n/);
     var lastDate = null;
     lines.forEach(function (rawLine) {
-      var line = rawLine.replace(/\s+/g, " ").trim();
+      // Amex prints a "⧫" (Pay Over Time) marker AFTER the amount on
+      // charge/credit lines; left in place it pushes the amount off the
+      // end of the line and the row below never matches. Strip it first.
+      var line = rawLine.replace(/\s+/g, " ").trim().replace(/\s*⧫\s*$/, "");
       if (!line || line.length < 4) return;
       if (SKIP_LINE.test(line)) return;
       if (/\b(payment|autopay|auto pay)\b/i.test(line)) return; // card payments, not spending
       // amount at end of line: $1,234.56 or 1234.56, optional trailing - or CR
       var am = line.match(/\$?\s?([\d,]+\.\d{2})\s*(-|CR)?\s*$/i);
       if (!am) return;
+      // A real transaction line carries exactly one amount. Summary and
+      // totals lines carry several ("$0.00 $1,220.72 $1,220.72" per
+      // cardholder) — without this they'd import as phantom rows.
+      if ((line.match(/[\d,]+\.\d{2}/g) || []).length > 1) return;
       var amount = parseFloat(am[1].replace(/,/g, ""));
       if (!amount || amount <= 0) return;
       var isCredit = !!am[2] || /-\s*\$?\s*[\d,]+\.\d{2}\s*$/.test(line) || /\(\$?[\d,]+\.\d{2}\)\s*$/.test(line) || /\brefund\b|\breturn\b|\bcredit\b/i.test(line);
