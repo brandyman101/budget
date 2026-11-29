@@ -360,6 +360,16 @@
         <input type="text" id="note" placeholder="e.g. Aron's weekly shop">
       </div>
     </div>
+    <div class="form-row">
+      <div>
+        <label for="txCardSel">Card (optional)</label>
+        <select id="txCardSel"></select>
+      </div>
+      <div id="txCardSelOtherWrap" style="display:none">
+        <label for="txCardSelOther">New card name</label>
+        <input type="text" id="txCardSelOther" placeholder="e.g. Amex Gold" autocomplete="off">
+      </div>
+    </div>
     <button class="btn-primary" id="addTx">Add transaction</button>
     <p class="hint" id="customCatHint">Need a new category? Type it below and it will be added to the list.</p>
     <div class="budget-edit">
@@ -453,6 +463,16 @@
   <div class="card" id="importCard">
     <h2>Import from screenshot or PDF</h2>
     <p class="hint" style="margin-top:0;margin-bottom:10px">Snap a photo of your card statement, or upload statement PDFs — you can pick several at once. The text is read on this device — your files are never uploaded anywhere.</p>
+    <div class="form-row">
+      <div>
+        <label for="importCardSel">Card for this import (optional)</label>
+        <select id="importCardSel"></select>
+      </div>
+      <div id="importCardSelOtherWrap" style="display:none">
+        <label for="importCardSelOther">New card name</label>
+        <input type="text" id="importCardSelOther" placeholder="e.g. Amex Gold" autocomplete="off">
+      </div>
+    </div>
     <label class="import-drop" for="importImage">📷 Tap to choose a screenshot
       <input type="file" id="importImage" accept="image/*" style="display:none">
     </label>
@@ -486,6 +506,10 @@
   <div class="card" id="txCard">
     <details id="txDetails" class="section-details" open>
       <summary><h2 id="txListTitle">Transactions</h2></summary>
+      <div class="budget-edit" id="txCardFilterRow" style="display:none;margin-bottom:10px">
+        <label for="txCardFilter" style="margin:0">Card</label>
+        <select id="txCardFilter" style="flex:1"></select>
+      </div>
       <div id="txList"></div>
     </details>
   </div>
@@ -583,6 +607,9 @@
   // UI state, remembered locally like the collapsible sections — never synced.
   var _savedView = loadUiState().viewMode;
   var viewMode = (_savedView === "vacation" || _savedView === "cashflow" || _savedView === "paychecks") ? _savedView : "monthly";
+  // Transaction-list card filter ("all", a card name, or "__none__") —
+  // per-device UI state like the view mode, never synced.
+  var txCardFilter = loadUiState().txCardFilter || "all";
   function setViewMode(mode) {
     viewMode = mode;
     var ui = loadUiState();
@@ -977,6 +1004,58 @@
       var o = document.createElement("option"); o.value = ""; o.textContent = placeholder; o.disabled = true; sel.appendChild(o);
     }
   }
+  // ---- cards: which credit card / account a transaction came from ----
+  // tx.card is a plain name like "Amex Gold"; missing/"" means no card.
+  // The card list is derived from the transactions themselves, so it
+  // syncs and backs up with everything else — no separate state to keep.
+  function cardNames() {
+    var seen = {};
+    (state.txs || []).forEach(function (t) {
+      var c = (t.card || "").trim();
+      if (c) seen[c] = true;
+    });
+    return Object.keys(seen).sort();
+  }
+  // Fill a card picker: "No card", every known card, then "New card…".
+  // Keeps the current selection when it still exists.
+  function fillCardSelect(sel) {
+    var cur = sel.value;
+    var names = cardNames();
+    sel.innerHTML = '<option value="">No card</option>' + names.map(function (c) {
+      return '<option value="' + esc(c) + '">' + esc(c) + "</option>";
+    }).join("") + '<option value="__new__">New card…</option>';
+    if (cur === "__new__" || names.indexOf(cur) !== -1) sel.value = cur;
+    else sel.value = "";
+  }
+  function syncCardOther(sel, wrap) {
+    wrap.style.display = sel.value === "__new__" ? "" : "none";
+  }
+  // The card chosen in a picker + its "new card" text box ("" = no card).
+  function pickedCard(sel, otherEl) {
+    return sel.value === "__new__" ? otherEl.value.trim() : (sel.value || "");
+  }
+  function fillCardSelects() {
+    fillCardSelect($("txCardSel"));
+    fillCardSelect($("importCardSel"));
+    syncCardOther($("txCardSel"), $("txCardSelOtherWrap"));
+    syncCardOther($("importCardSel"), $("importCardSelOtherWrap"));
+    // The list filter: All cards / each card / No card. Hidden until at
+    // least one transaction carries a card.
+    var names = cardNames();
+    var f = $("txCardFilter");
+    f.innerHTML = '<option value="all">All cards</option>' + names.map(function (c) {
+      return '<option value="' + esc(c) + '">' + esc(c) + "</option>";
+    }).join("") + '<option value="__none__">No card</option>';
+    if (txCardFilter !== "all" && txCardFilter !== "__none__" && names.indexOf(txCardFilter) === -1) txCardFilter = "all";
+    f.value = txCardFilter;
+    $("txCardFilterRow").style.display = names.length ? "" : "none";
+  }
+  function applyCardFilter(list) {
+    if (txCardFilter === "all") return list;
+    if (txCardFilter === "__none__") return list.filter(function (t) { return !(t.card || "").trim(); });
+    return list.filter(function (t) { return (t.card || "").trim() === txCardFilter; });
+  }
+
   function renderCategories() {
     var recCats = recurringCats();
     var standard = state.categories.filter(function (c) { return !recCats[c]; });
@@ -991,6 +1070,7 @@
     fillSelect(rc, recurring, "");
     var o = document.createElement("option"); o.value = "__new__"; o.textContent = "+ New category…"; rc.appendChild(o);
     syncRecNewCat();
+    fillCardSelects();
   }
   function syncRecNewCat() {
     $("recNewCategory").style.display = $("recCategory").value === "__new__" ? "" : "none";
@@ -1022,7 +1102,8 @@
       renderVacationHeader();
       renderTrip();
       txListTitle.textContent = state.vacation.name + " transactions";
-      renderTxList(vacTxs().slice().sort(txByDateDesc), true);
+      var vacList = vacTxs().slice().sort(txByDateDesc);
+      renderTxList(applyCardFilter(vacList), true, vacList.length ? "No trip transactions on this card." : null);
       return;
     }
     if (cf) {
@@ -1120,8 +1201,10 @@
         '<div class="chart-lab">' + c.label + '</div></div>';
     }).join("");
 
-    // transactions, newest first
-    renderTxList(txsInMonth(viewYear, viewMonth).slice().sort(txByDateDesc), false);
+    // transactions, newest first (the card filter narrows the list only —
+    // totals, budgets and Insights above always count everything)
+    var monthList = txsInMonth(viewYear, viewMonth).slice().sort(txByDateDesc);
+    renderTxList(applyCardFilter(monthList), false, monthList.length ? "No transactions on this card this month." : null);
     renderRecurring();
     renderInsights();
     animateBars();
@@ -1154,16 +1237,16 @@
   // Transaction list, shared by both views. When isVac is true this is the
   // trip list (the move button sends a transaction back to monthly);
   // otherwise the monthly list (the move button sends it to the trip).
-  function renderTxList(list, isVac) {
+  function renderTxList(list, isVac, emptyMsg) {
     if (!list.length) {
-      txList.innerHTML = '<p class="empty">' + (isVac ? "No trip transactions yet." : "No transactions this month yet.") + "</p>";
+      txList.innerHTML = '<p class="empty">' + (emptyMsg || (isVac ? "No trip transactions yet." : "No transactions this month yet.")) + "</p>";
       return;
     }
     txList.innerHTML = list.map(function (t) {
       var sign = t.type === "income" ? "+" : "−";
       var moveTitle = isVac ? "Move back to monthly" : "Move to vacation";
       return '<div class="tx"><div class="tx-main"><span class="tx-cat">' + esc(t.category) + '</span>' +
-        '<span class="tx-note">' + esc(t.date) + (t.note ? " · " + esc(t.note) : "") + (t.recurringId ? " 🔁" : "") + '</span></div>' +
+        '<span class="tx-note">' + esc(t.date) + (t.note ? " · " + esc(t.note) : "") + (t.card ? " · " + esc(t.card) : "") + (t.recurringId ? " 🔁" : "") + '</span></div>' +
         '<div class="tx-right"><span class="tx-amt ' + (t.type === "income" ? "inc" : "exp") + '">' + sign + money(Math.abs(t.amount)) + '</span>' +
         '<button class="tx-move" data-move="' + t.id + '" aria-label="' + moveTitle + '" title="' + moveTitle + '">' + (isVac ? "↩" : "✈️") + '</button>' +
         '<button class="tx-del" data-id="' + t.id + '" aria-label="Delete">×</button></div></div>';
@@ -1496,6 +1579,7 @@
     // the Add category box instead of saving a category-less transaction.
     if (entryType === "expense" && !categoryEl.value) { $("newCategory").focus(); return; }
     var date = txDateEl.value || localToday();
+    var card = pickedCard($("txCardSel"), $("txCardSelOther"));
     state.txs.push({
       id: Date.now(),
       type: entryType,
@@ -1503,15 +1587,30 @@
       category: entryType === "income" ? "Income" : categoryEl.value,
       date: date,
       note: noteEl.value.trim(),
+      card: card,
       vacation: viewMode === "vacation"
     });
     if (viewMode === "monthly") {
       var d = new Date(date + "T12:00:00");
       viewYear = d.getFullYear(); viewMonth = d.getMonth();
     }
-    amountEl.value = ""; noteEl.value = "";
+    amountEl.value = ""; noteEl.value = ""; $("txCardSelOther").value = "";
     markDirty();
     save(); render();
+    // A just-typed card name is now a real option — select it (the picker
+    // otherwise still shows "New card…"), like the paycheck office picker.
+    fillCardSelects();
+    if (card) { $("txCardSel").value = card; syncCardOther($("txCardSel"), $("txCardSelOtherWrap")); }
+  });
+
+  $("txCardSel").addEventListener("change", function () { syncCardOther($("txCardSel"), $("txCardSelOtherWrap")); });
+  $("importCardSel").addEventListener("change", function () { syncCardOther($("importCardSel"), $("importCardSelOtherWrap")); });
+  $("txCardFilter").addEventListener("change", function () {
+    txCardFilter = $("txCardFilter").value;
+    var ui = loadUiState();
+    ui.txCardFilter = txCardFilter;
+    try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch (e) { /* private mode: don't remember */ }
+    render();
   });
 
   $("addCategory").addEventListener("click", function () {
@@ -2027,7 +2126,7 @@
       return '<div class="preview-row">' +
         '<input type="checkbox" data-i="' + i + '"' + (r.checked ? " checked" : "") + ">" +
         '<div class="preview-main"><div class="preview-desc">' + esc(r.desc) + "</div>" +
-        '<div class="preview-date">' + esc(r.date) + (r.dup ? ' · <span class="preview-dup">possible duplicate</span>' : "") + "</div></div>" +
+        '<div class="preview-date">' + esc(r.date) + (r.card ? " · " + esc(r.card) : "") + (r.dup ? ' · <span class="preview-dup">possible duplicate</span>' : "") + "</div></div>" +
         '<span class="preview-amt">' + (r.type === "income" ? "+" : "−") + money(r.amount) + "</span>" +
         '<select data-cat="' + i + '">' + opts + "</select></div>";
     }).join("");
@@ -2063,7 +2162,11 @@
   // Returns true if any rows were found.
   function finishImport(rows) {
     if (!rows.length) return false;
+    // Every row from this import carries the card picked above the
+    // upload buttons ("" when none was picked).
+    var card = pickedCard($("importCardSel"), $("importCardSelOther"));
     parsedRows = rows.map(function (r) {
+      r.card = card;
       r.dup = isDuplicate(r);
       r.checked = !r.dup;
       return r;
@@ -2278,7 +2381,8 @@
         amount: r.amount,
         category: r.type === "income" ? "Income" : r.category,
         date: r.date,
-        note: r.note || r.desc
+        note: r.note || r.desc,
+        card: r.card || ""
       });
     });
     markDirty();
@@ -2287,6 +2391,11 @@
     renderPreview();
     showImport("Added " + picked.length + " transaction" + (picked.length === 1 ? "" : "s") + " to the tracker.", "ok");
     render();
+    // A just-typed import card is now a real option — keep it selected
+    // for the next import instead of leaving "New card…" showing.
+    var usedCard = picked.length ? (picked[0].card || "") : "";
+    fillCardSelects();
+    if (usedCard) { $("importCardSel").value = usedCard; syncCardOther($("importCardSel"), $("importCardSelOtherWrap")); $("importCardSelOther").value = ""; }
   });
 
   $("importClear").addEventListener("click", function () {
