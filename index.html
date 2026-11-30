@@ -125,6 +125,12 @@
   }
   .type-toggle button.active-expense { background: var(--terra); border-color: var(--terra); color: #fff; }
   .type-toggle button.active-income { background: var(--green); border-color: var(--green); color: #fff; }
+  .cat-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .cat-tab {
+    padding: 6px 12px; border-radius: 999px; border: 1.5px solid var(--line);
+    background: var(--cream); font-size: 0.9rem; font-weight: 600; cursor: pointer; color: var(--ink);
+  }
+  .cat-tab.active { background: var(--green); border-color: var(--green); color: #fff; }
   .form-row { display: flex; gap: 10px; margin-bottom: 10px; }
   .form-row > * { flex: 1; }
   label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 4px; }
@@ -510,6 +516,7 @@
         <label for="txCardFilter" style="margin:0">Card</label>
         <select id="txCardFilter" style="flex:1"></select>
       </div>
+      <div class="cat-tabs" id="txCatTabs" style="display:none"></div>
       <div id="txList"></div>
     </details>
   </div>
@@ -610,6 +617,9 @@
   // Transaction-list card filter ("all", a card name, or "__none__") —
   // per-device UI state like the view mode, never synced.
   var txCardFilter = loadUiState().txCardFilter || "all";
+  // Transaction-list category tab ("all" or a category name) — also
+  // per-device UI state, never synced.
+  var txCatTab = loadUiState().txCatTab || "all";
   function setViewMode(mode) {
     viewMode = mode;
     var ui = loadUiState();
@@ -1056,6 +1066,41 @@
     return list.filter(function (t) { return (t.card || "").trim() === txCardFilter; });
   }
 
+  // ---- category tabs above the transaction list ----
+  // One tab per category present in the (card-filtered) list, in the
+  // app's category order, with extras the list carries (e.g. "Income")
+  // after, in first-seen order. Each tab shows its transaction count.
+  function catTabCats(list) {
+    var present = {};
+    list.forEach(function (t) { present[t.category] = true; });
+    var out = state.categories.filter(function (c) { return present[c]; });
+    list.forEach(function (t) { if (out.indexOf(t.category) === -1) out.push(t.category); });
+    return out;
+  }
+  // The tab actually in effect for a list: the saved tab when that
+  // category is present in it, else "all" — switching months (or cards)
+  // never strands the list on a category that isn't there.
+  function effectiveCatTab(list) {
+    if (txCatTab === "all") return "all";
+    return catTabCats(list).indexOf(txCatTab) !== -1 ? txCatTab : "all";
+  }
+  function renderCatTabs(list) {
+    var el = $("txCatTabs");
+    if (!list.length) { el.style.display = "none"; el.innerHTML = ""; return; }
+    var counts = {};
+    list.forEach(function (t) { counts[t.category] = (counts[t.category] || 0) + 1; });
+    var eff = effectiveCatTab(list);
+    el.innerHTML = '<button type="button" class="cat-tab' + (eff === "all" ? " active" : "") + '" data-cat="all">All (' + list.length + ")</button>" +
+      catTabCats(list).map(function (c) {
+        return '<button type="button" class="cat-tab' + (eff === c ? " active" : "") + '" data-cat="' + esc(c) + '">' + esc(c) + " (" + counts[c] + ")</button>";
+      }).join("");
+    el.style.display = "";
+  }
+  function applyCatTab(list) {
+    var eff = effectiveCatTab(list);
+    return eff === "all" ? list : list.filter(function (t) { return t.category === eff; });
+  }
+
   function renderCategories() {
     var recCats = recurringCats();
     var standard = state.categories.filter(function (c) { return !recCats[c]; });
@@ -1103,7 +1148,9 @@
       renderTrip();
       txListTitle.textContent = state.vacation.name + " transactions";
       var vacList = vacTxs().slice().sort(txByDateDesc);
-      renderTxList(applyCardFilter(vacList), true, vacList.length ? "No trip transactions on this card." : null);
+      var vacCardList = applyCardFilter(vacList);
+      renderCatTabs(vacCardList);
+      renderTxList(applyCatTab(vacCardList), true, vacList.length ? "No trip transactions on this card." : null);
       return;
     }
     if (cf) {
@@ -1204,7 +1251,9 @@
     // transactions, newest first (the card filter narrows the list only —
     // totals, budgets and Insights above always count everything)
     var monthList = txsInMonth(viewYear, viewMonth).slice().sort(txByDateDesc);
-    renderTxList(applyCardFilter(monthList), false, monthList.length ? "No transactions on this card this month." : null);
+    var cardList = applyCardFilter(monthList);
+    renderCatTabs(cardList);
+    renderTxList(applyCatTab(cardList), false, monthList.length ? "No transactions on this card this month." : null);
     renderRecurring();
     renderInsights();
     animateBars();
@@ -1609,6 +1658,15 @@
     txCardFilter = $("txCardFilter").value;
     var ui = loadUiState();
     ui.txCardFilter = txCardFilter;
+    try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch (e) { /* private mode: don't remember */ }
+    render();
+  });
+  $("txCatTabs").addEventListener("click", function (e) {
+    var btn = e.target.closest ? e.target.closest("[data-cat]") : null;
+    if (!btn) return;
+    txCatTab = btn.getAttribute("data-cat");
+    var ui = loadUiState();
+    ui.txCatTab = txCatTab;
     try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch (e) { /* private mode: don't remember */ }
     render();
   });
