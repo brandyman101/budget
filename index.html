@@ -172,6 +172,8 @@
   .tx-amt.exp { color: var(--red); }
   .tx-amt.inc { color: var(--green); }
   .tx-del, .tx-move { background: none; border: none; color: var(--muted); font-size: 1.1rem; cursor: pointer; padding: 4px; }
+  .tx-link { background: none; border: 1px solid var(--line); border-radius: 999px; color: var(--green); font-size: .78rem; font-weight: 600; padding: 3px 9px; cursor: pointer; }
+  .pay-in-income { color: var(--green); font-weight: 600; }
   .empty { color: var(--muted); text-align: center; padding: 16px 0; font-size: 0.95rem; }
   /* Chart */
   .chart { display: flex; align-items: flex-end; gap: 8px; height: 160px; padding-top: 8px; }
@@ -423,6 +425,9 @@
     <div id="payOfficeOtherWrap" style="display:none;margin-bottom:10px">
       <label for="payOfficeOther">Other office</label>
       <input type="text" id="payOfficeOther" placeholder="Office name" autocomplete="off">
+    </div>
+    <div style="margin-bottom:10px">
+      <label for="payAlsoIncome"><input type="checkbox" id="payAlsoIncome" style="width:auto"> Also add as income — count it in Monthly too</label>
     </div>
     <button id="addPaycheck">Add paycheck</button>
     <h2 style="margin-top:18px">By office · <span id="payOfficeYear"></span></h2>
@@ -1359,7 +1364,10 @@
   // "1099" today; "w2" comes later, when Avi switches — the set-aside
   // only ever applies to 1099 (W-2 already has tax withheld). Paychecks
   // are a separate ledger from transactions: they don't flow into the
-  // monthly income/budgets, so the tax record stays clean.
+  // monthly income/budgets, so the tax record stays clean — unless the
+  // "Also add as income" box is ticked, which creates a linked income
+  // transaction (tx.paycheckId = paycheck id). Deleting the paycheck
+  // deletes its linked transaction with it.
   var payYear = new Date().getFullYear();
   // His three regular 1099 offices (Nov 2026, in week order): Blue Star
   // Dental Mon/Tue/Fri, Fresh Smiles Dental Wed, Dr Cohen Thu.
@@ -1401,6 +1409,29 @@
     });
     lines.push(["TOTAL", "", "", t.gross.toFixed(2), t.setAside.toFixed(2), ""].join(","));
     return lines.join("\n");
+  }
+  // The income transaction a paycheck creates when "Also add as income"
+  // is on: same date and amount, office (plus any note) as the
+  // description, linked back via paycheckId so the two stay in step.
+  function paycheckIncomeTx(p, id) {
+    return {
+      id: id,
+      type: "income",
+      amount: Math.round((Number(p.amount) || 0) * 100) / 100,
+      category: "Income",
+      date: p.date || "",
+      note: (p.office || "") + (p.note ? " · " + p.note : ""),
+      card: "",
+      vacation: false,
+      paycheckId: p.id
+    };
+  }
+  function linkedPaycheckTx(txs, paycheckId) {
+    var found = null;
+    (txs || []).forEach(function (t) {
+      if (!found && t && String(t.paycheckId) === String(paycheckId)) found = t;
+    });
+    return found;
   }
   function renderPaychecksHeader() {
     var t = paycheckTotals(state.paychecks, payYear, state.taxRate);
@@ -1451,8 +1482,11 @@
       ? rows.map(function (p) {
           var aside = (p.kind !== "w2" && state.taxRate) ? " — set aside " + money(Math.round(p.amount * state.taxRate) / 100) : "";
           var note = p.note ? " · " + esc(p.note) : "";
-          return '<div class="tx-row"><span class="tx-note">' + esc(p.date) + ' · ' + esc(p.office || "") + note + aside + '</span>' +
-            '<span class="tx-amt">' + money(p.amount) + ' <button class="tx-del" data-pay="' + p.id + '" aria-label="Delete">×</button></span></div>';
+          var linked = linkedPaycheckTx(state.txs, p.id);
+          var inIncome = linked ? ' · <span class="pay-in-income">✓ in income</span>' : "";
+          var linkBtn = linked ? "" : ' <button class="tx-link" data-pay-income="' + p.id + '">Add to income</button>';
+          return '<div class="tx-row"><span class="tx-note">' + esc(p.date) + ' · ' + esc(p.office || "") + note + aside + inIncome + '</span>' +
+            '<span class="tx-amt">' + money(p.amount) + linkBtn + ' <button class="tx-del" data-pay="' + p.id + '" aria-label="Delete">×</button></span></div>';
         }).join("")
       : '<p class="empty">No paychecks logged for ' + payYear + ' yet.</p>';
   }
@@ -1471,14 +1505,16 @@
     var amt = parseFloat($("payAmount").value);
     if (!office) { (sel === "__other__" ? $("payOfficeOther") : $("payOffice")).focus(); return; }
     if (!amt || amt <= 0) { $("payAmount").focus(); return; }
-    (state.paychecks = state.paychecks || []).push({
+    var p = {
       id: Date.now(),
       date: $("payDate").value || localToday(),
       office: office,
       amount: Math.round(amt * 100) / 100,
       note: $("payNote").value.trim(),
       kind: "1099"
-    });
+    };
+    (state.paychecks = state.paychecks || []).push(p);
+    if ($("payAlsoIncome").checked) state.txs.push(paycheckIncomeTx(p, Date.now() + 1));
     $("payAmount").value = "";
     $("payNote").value = "";
     $("payOfficeOther").value = "";
@@ -1488,9 +1524,25 @@
     syncPayOfficeOther();
   });
   $("payList").addEventListener("click", function (e) {
+    var incBtn = e.target.closest ? e.target.closest("[data-pay-income]") : null;
+    if (incBtn) {
+      var pid = incBtn.getAttribute("data-pay-income");
+      var p = (state.paychecks || []).filter(function (x) { return String(x.id) === String(pid); })[0];
+      if (p && !linkedPaycheckTx(state.txs, p.id)) {
+        state.txs.push(paycheckIncomeTx(p, Date.now()));
+        markDirty(); save(); render();
+      }
+      return;
+    }
     var btn = e.target.closest ? e.target.closest("[data-pay]") : null;
     if (!btn) return;
     var id = btn.getAttribute("data-pay");
+    // The linked income transaction goes with its paycheck.
+    var linked = linkedPaycheckTx(state.txs, id);
+    if (linked) {
+      tombstone("txs", linked.id);
+      state.txs = state.txs.filter(function (t) { return String(t.id) !== String(linked.id); });
+    }
     tombstone("paychecks", id);
     state.paychecks = (state.paychecks || []).filter(function (p) { return String(p.id) !== String(id); });
     markDirty(); save(); render();
