@@ -427,7 +427,7 @@
       <input type="text" id="payOfficeOther" placeholder="Office name" autocomplete="off">
     </div>
     <div style="margin-bottom:10px">
-      <label for="payAlsoIncome"><input type="checkbox" id="payAlsoIncome" style="width:auto"> Also add as income — count it in Monthly too</label>
+      <label for="payAlsoIncome"><input type="checkbox" id="payAlsoIncome" style="width:auto"> Also add as income — the post-tax (after set-aside) amount counts in Monthly</label>
     </div>
     <button id="addPaycheck">Add paycheck</button>
     <h2 style="margin-top:18px">By office · <span id="payOfficeYear"></span></h2>
@@ -1411,13 +1411,18 @@
     return lines.join("\n");
   }
   // The income transaction a paycheck creates when "Also add as income"
-  // is on: same date and amount, office (plus any note) as the
-  // description, linked back via paycheckId so the two stay in step.
-  function paycheckIncomeTx(p, id) {
+  // is on: same date, office (plus any note) as the description, linked
+  // back via paycheckId so the two stay in step. The amount is post-tax:
+  // the paycheck minus its estimated-tax set-aside at the rate in
+  // effect when it's linked (a snapshot — later rate changes don't
+  // rewrite it). W-2 paychecks have no set-aside, so they link in full.
+  function paycheckIncomeTx(p, id, taxRate) {
+    var amt = Math.round((Number(p.amount) || 0) * 100) / 100;
+    var aside = p.kind === "w2" ? 0 : Math.round(amt * (taxRate || 0)) / 100;
     return {
       id: id,
       type: "income",
-      amount: Math.round((Number(p.amount) || 0) * 100) / 100,
+      amount: Math.round((amt - aside) * 100) / 100,
       category: "Income",
       date: p.date || "",
       note: (p.office || "") + (p.note ? " · " + p.note : ""),
@@ -1514,7 +1519,7 @@
       kind: "1099"
     };
     (state.paychecks = state.paychecks || []).push(p);
-    if ($("payAlsoIncome").checked) state.txs.push(paycheckIncomeTx(p, Date.now() + 1));
+    if ($("payAlsoIncome").checked) state.txs.push(paycheckIncomeTx(p, Date.now() + 1, state.taxRate));
     $("payAmount").value = "";
     $("payNote").value = "";
     $("payOfficeOther").value = "";
@@ -1529,7 +1534,7 @@
       var pid = incBtn.getAttribute("data-pay-income");
       var p = (state.paychecks || []).filter(function (x) { return String(x.id) === String(pid); })[0];
       if (p && !linkedPaycheckTx(state.txs, p.id)) {
-        state.txs.push(paycheckIncomeTx(p, Date.now()));
+        state.txs.push(paycheckIncomeTx(p, Date.now(), state.taxRate));
         markDirty(); save(); render();
       }
       return;
