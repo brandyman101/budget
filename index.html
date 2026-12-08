@@ -426,9 +426,20 @@
       <label for="payOfficeOther">Other office</label>
       <input type="text" id="payOfficeOther" placeholder="Office name" autocomplete="off">
     </div>
+    <div class="form-row">
+      <div>
+        <label for="payPeriodStart">Pay period start (optional)</label>
+        <input type="date" id="payPeriodStart">
+      </div>
+      <div>
+        <label for="payPeriodEnd">Pay period end (optional)</label>
+        <input type="date" id="payPeriodEnd">
+      </div>
+    </div>
     <div style="margin-bottom:10px">
       <label for="payAlsoIncome"><input type="checkbox" id="payAlsoIncome" style="width:auto"> Also add as income — the post-tax (after set-aside) amount counts in Monthly</label>
     </div>
+    <p class="hint">If the pay period spans two months, the income splits between them by days.</p>
     <button id="addPaycheck">Add paycheck</button>
     <h2 style="margin-top:18px">By office · <span id="payOfficeYear"></span></h2>
     <div id="payOfficeTotals"></div>
@@ -1365,9 +1376,10 @@
   // only ever applies to 1099 (W-2 already has tax withheld). Paychecks
   // are a separate ledger from transactions: they don't flow into the
   // monthly income/budgets, so the tax record stays clean — unless the
-  // "Also add as income" box is ticked, which creates a linked income
-  // transaction (tx.paycheckId = paycheck id). Deleting the paycheck
-  // deletes its linked transaction with it.
+  // "Also add as income" box is ticked, which creates linked income
+  // transaction(s) (tx.paycheckId = paycheck id; two when the pay
+  // period spans two months). Deleting the paycheck deletes its linked
+  // transaction(s) with it.
   var payYear = new Date().getFullYear();
   // His three regular 1099 offices (Nov 2026, in week order): Blue Star
   // Dental Mon/Tue/Fri, Fresh Smiles Dental Wed, Dr Cohen Thu.
@@ -1410,31 +1422,62 @@
     lines.push(["TOTAL", "", "", t.gross.toFixed(2), t.setAside.toFixed(2), ""].join(","));
     return lines.join("\n");
   }
-  // The income transaction a paycheck creates when "Also add as income"
-  // is on: same date, office (plus any note) as the description, linked
-  // back via paycheckId so the two stay in step. The amount is post-tax:
-  // the paycheck minus its estimated-tax set-aside at the rate in
-  // effect when it's linked (a snapshot — later rate changes don't
-  // rewrite it). W-2 paychecks have no set-aside, so they link in full.
-  function paycheckIncomeTx(p, id, taxRate) {
+  // The income transaction(s) a paycheck creates when "Also add as
+  // income" is on: same date, office (plus any note) as the
+  // description, linked back via paycheckId so they stay in step. The
+  // amount is post-tax: the paycheck minus its estimated-tax set-aside
+  // at the rate in effect when it's linked (a snapshot — later rate
+  // changes don't rewrite it). W-2 paychecks have no set-aside, so
+  // they link in full. If the paycheck's pay period spans two months,
+  // the net splits across them by days: the first month's share is
+  // dated the last day of that month, the rest on the paycheck date.
+  // The shares always add up to the net exactly (the second takes the
+  // remainder, so rounding never loses a cent).
+  function paycheckNetAmount(p, taxRate) {
     var amt = Math.round((Number(p.amount) || 0) * 100) / 100;
     var aside = p.kind === "w2" ? 0 : Math.round(amt * (taxRate || 0)) / 100;
+    return Math.round((amt - aside) * 100) / 100;
+  }
+  function makePaycheckIncomeTx(p, id, amount, date) {
     return {
       id: id,
       type: "income",
-      amount: Math.round((amt - aside) * 100) / 100,
+      amount: amount,
       category: "Income",
-      date: p.date || "",
+      date: date,
       note: (p.office || "") + (p.note ? " · " + p.note : ""),
       card: "",
       vacation: false,
       paycheckId: p.id
     };
   }
-  function linkedPaycheckTx(txs, paycheckId) {
-    var found = null;
+  function paycheckIncomeTx(p, id, taxRate) {
+    return makePaycheckIncomeTx(p, id, paycheckNetAmount(p, taxRate), p.date || "");
+  }
+  function paycheckIncomeTxs(p, idBase, taxRate) {
+    var net = paycheckNetAmount(p, taxRate);
+    var s = p.periodStart || "", e = p.periodEnd || "";
+    var start = s ? new Date(s + "T12:00:00") : null;
+    var end = e ? new Date(e + "T12:00:00") : null;
+    // No usable period, or the whole period is in one month: one entry.
+    if (!start || !end || isNaN(start) || isNaN(end) || end < start ||
+        s.slice(0, 7) === e.slice(0, 7)) return [paycheckIncomeTx(p, idBase, taxRate)];
+    var lastDayNum = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
+    var daysInFirst = lastDayNum - start.getDate() + 1;
+    var totalDays = Math.round((end - start) / 86400000) + 1;
+    var share1 = Math.round(net * daysInFirst / totalDays * 100) / 100;
+    var mm = String(start.getMonth() + 1); if (mm.length < 2) mm = "0" + mm;
+    var dd = String(lastDayNum); if (dd.length < 2) dd = "0" + dd;
+    var lastDay = start.getFullYear() + "-" + mm + "-" + dd;
+    return [
+      makePaycheckIncomeTx(p, idBase, share1, lastDay),
+      makePaycheckIncomeTx(p, idBase + 1, Math.round((net - share1) * 100) / 100, p.date || "")
+    ];
+  }
+  function linkedPaycheckTxs(txs, paycheckId) {
+    var found = [];
     (txs || []).forEach(function (t) {
-      if (!found && t && String(t.paycheckId) === String(paycheckId)) found = t;
+      if (t && String(t.paycheckId) === String(paycheckId)) found.push(t);
     });
     return found;
   }
@@ -1487,10 +1530,11 @@
       ? rows.map(function (p) {
           var aside = (p.kind !== "w2" && state.taxRate) ? " — set aside " + money(Math.round(p.amount * state.taxRate) / 100) : "";
           var note = p.note ? " · " + esc(p.note) : "";
-          var linked = linkedPaycheckTx(state.txs, p.id);
+          var period = (p.periodStart && p.periodEnd) ? " · " + esc(p.periodStart) + "–" + esc(p.periodEnd) : "";
+          var linked = linkedPaycheckTxs(state.txs, p.id).length > 0;
           var inIncome = linked ? ' · <span class="pay-in-income">✓ in income</span>' : "";
           var linkBtn = linked ? "" : ' <button class="tx-link" data-pay-income="' + p.id + '">Add to income</button>';
-          return '<div class="tx-row"><span class="tx-note">' + esc(p.date) + ' · ' + esc(p.office || "") + note + aside + inIncome + '</span>' +
+          return '<div class="tx-row"><span class="tx-note">' + esc(p.date) + ' · ' + esc(p.office || "") + note + period + aside + inIncome + '</span>' +
             '<span class="tx-amt">' + money(p.amount) + linkBtn + ' <button class="tx-del" data-pay="' + p.id + '" aria-label="Delete">×</button></span></div>';
         }).join("")
       : '<p class="empty">No paychecks logged for ' + payYear + ' yet.</p>';
@@ -1516,13 +1560,17 @@
       office: office,
       amount: Math.round(amt * 100) / 100,
       note: $("payNote").value.trim(),
-      kind: "1099"
+      kind: "1099",
+      periodStart: $("payPeriodStart").value || "",
+      periodEnd: $("payPeriodEnd").value || ""
     };
     (state.paychecks = state.paychecks || []).push(p);
-    if ($("payAlsoIncome").checked) state.txs.push(paycheckIncomeTx(p, Date.now() + 1, state.taxRate));
+    if ($("payAlsoIncome").checked) paycheckIncomeTxs(p, Date.now() + 1, state.taxRate).forEach(function (t) { state.txs.push(t); });
     $("payAmount").value = "";
     $("payNote").value = "";
     $("payOfficeOther").value = "";
+    $("payPeriodStart").value = "";
+    $("payPeriodEnd").value = "";
     markDirty(); save(); render();
     // A just-added custom office is now a real option — select it.
     $("payOffice").value = office;
@@ -1533,8 +1581,8 @@
     if (incBtn) {
       var pid = incBtn.getAttribute("data-pay-income");
       var p = (state.paychecks || []).filter(function (x) { return String(x.id) === String(pid); })[0];
-      if (p && !linkedPaycheckTx(state.txs, p.id)) {
-        state.txs.push(paycheckIncomeTx(p, Date.now(), state.taxRate));
+      if (p && linkedPaycheckTxs(state.txs, p.id).length === 0) {
+        paycheckIncomeTxs(p, Date.now(), state.taxRate).forEach(function (t) { state.txs.push(t); });
         markDirty(); save(); render();
       }
       return;
@@ -1542,12 +1590,10 @@
     var btn = e.target.closest ? e.target.closest("[data-pay]") : null;
     if (!btn) return;
     var id = btn.getAttribute("data-pay");
-    // The linked income transaction goes with its paycheck.
-    var linked = linkedPaycheckTx(state.txs, id);
-    if (linked) {
-      tombstone("txs", linked.id);
-      state.txs = state.txs.filter(function (t) { return String(t.id) !== String(linked.id); });
-    }
+    // The linked income transaction(s) go with their paycheck.
+    var linked = linkedPaycheckTxs(state.txs, id);
+    linked.forEach(function (t) { tombstone("txs", t.id); });
+    if (linked.length) state.txs = state.txs.filter(function (t) { return String(t.paycheckId) !== String(id); });
     tombstone("paychecks", id);
     state.paychecks = (state.paychecks || []).filter(function (p) { return String(p.id) !== String(id); });
     markDirty(); save(); render();
