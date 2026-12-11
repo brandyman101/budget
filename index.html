@@ -174,6 +174,14 @@
   .tx-del, .tx-move { background: none; border: none; color: var(--muted); font-size: 1.1rem; cursor: pointer; padding: 4px; }
   .tx-link { background: none; border: 1px solid var(--line); border-radius: 999px; color: var(--green); font-size: .78rem; font-weight: 600; padding: 3px 9px; cursor: pointer; }
   .pay-in-income { color: var(--green); font-weight: 600; }
+  .split-row { margin-bottom: 10px; }
+  .split-row:last-child { margin-bottom: 0; }
+  .split-head { display: flex; justify-content: space-between; gap: 10px; font-size: .92rem; margin-bottom: 4px; }
+  .split-track { position: relative; background: var(--track); border-radius: 999px; height: 8px; }
+  .split-fill { height: 100%; border-radius: 999px; }
+  .split-tick { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--ink); }
+  .bucket-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; }
+  .bucket-row select { width: auto; }
   .empty { color: var(--muted); text-align: center; padding: 16px 0; font-size: 0.95rem; }
   /* Chart */
   .chart { display: flex; align-items: flex-end; gap: 8px; height: 160px; padding-top: 8px; }
@@ -334,6 +342,11 @@
       <summary><h2 id="insightsTitle">Insights</h2></summary>
       <div id="insightsList"></div>
     </details>
+  </div>
+
+  <div class="card" id="splitCard">
+    <h2 id="splitTitle">Needs / Wants / Saved</h2>
+    <div id="splitBody"></div>
   </div>
 
   <div class="card">
@@ -545,6 +558,26 @@
           <input type="checkbox" id="darkModeToggle" style="width:auto"> Dark mode
         </label>
       </div>
+      <div style="margin-top:16px">
+        <label>Needs / Wants / Saved targets (% of income)</label>
+        <div class="form-row">
+          <div>
+            <label for="splitNeedsTarget">Needs</label>
+            <input type="number" id="splitNeedsTarget" inputmode="decimal" min="0" max="100" step="1">
+          </div>
+          <div>
+            <label for="splitWantsTarget">Wants</label>
+            <input type="number" id="splitWantsTarget" inputmode="decimal" min="0" max="100" step="1">
+          </div>
+          <div>
+            <label for="splitSavedTarget">Saved</label>
+            <input type="number" id="splitSavedTarget" inputmode="decimal" min="0" max="100" step="1">
+          </div>
+        </div>
+        <label style="margin-top:8px">Category buckets</label>
+        <div id="bucketList"></div>
+        <p class="hint">Each category counts toward one bucket in the Needs / Wants / Saved card. Saved is the income left after needs and wants.</p>
+      </div>
       <div class="settings-row">
         <button class="btn-secondary" id="exportBtn">Export data (JSON)</button>
         <button class="btn-secondary" id="importBtn">Import data</button>
@@ -748,6 +781,8 @@
         d.recurring = d.recurring || [];
         d.paychecks = Array.isArray(d.paychecks) ? d.paychecks : [];
         d.taxRate = typeof d.taxRate === "number" && d.taxRate >= 0 ? d.taxRate : 0;
+        d.catBuckets = d.catBuckets && typeof d.catBuckets === "object" ? d.catBuckets : {};
+        d.splitTargets = normalizeSplitTargets(d.splitTargets);
         d.deleted = normalizeDeleted(d.deleted);
         d.vacation = normalizeVacation(d.vacation);
         // State saved before the dirty flag existed: treat existing local
@@ -756,7 +791,7 @@
         return d;
       }
     } catch (e) { /* corrupted storage: start fresh */ }
-    return { txs: [], categories: DEFAULT_CATS.slice(), budgets: {}, sync: {}, recurring: [], paychecks: [], taxRate: 0, deleted: { txs: [], recurring: [], pool: [], paychecks: [] }, vacation: { name: "Aruba", budget: 0, pool: [] } };
+    return { txs: [], categories: DEFAULT_CATS.slice(), budgets: {}, sync: {}, recurring: [], paychecks: [], taxRate: 0, catBuckets: {}, splitTargets: { needs: 50, wants: 30, savings: 20 }, deleted: { txs: [], recurring: [], pool: [], paychecks: [] }, vacation: { name: "Aruba", budget: 0, pool: [] } };
   }
   // Trip fund: { name, budget, pool: [{id, amount, date}] }. Saved data
   // from before this feature has no vacation field; default the trip to
@@ -846,7 +881,7 @@
       budgetList = $("budgetList"), chartEl = $("chart"),
       amountEl = $("amount"), categoryEl = $("category"), txDateEl = $("txDate"), noteEl = $("note"),
       btnExpense = $("btnExpense"), btnIncome = $("btnIncome"),
-      insightsCard = $("insightsCard"), recurringCard = $("recurringCard"),
+      insightsCard = $("insightsCard"), splitCard = $("splitCard"), recurringCard = $("recurringCard"),
       budgetsCard = $("budgetsCard"), chartCard = $("chartCard"),
       tripCard = $("tripCard"), monthNav = $("monthNav"),
       cashflowCard = $("cashflowCard"), importCard = $("importCard"),
@@ -1117,6 +1152,101 @@
     return eff === "all" ? list : list.filter(function (t) { return t.category === eff; });
   }
 
+  // ---- Needs / Wants / Saved split (50/30/20) ----
+  // Each category belongs to one bucket; state.catBuckets holds only
+  // Avi's overrides, everything else falls back to a name-based
+  // default. Saved is the income left after needs and wants (plus
+  // anything spent in a savings-tagged category, e.g. a transfer to
+  // savings recorded as an expense), so the three add up to income.
+  function defaultBucket(cat) {
+    var c = String(cat || "").toLowerCase();
+    if (c.indexOf("saving") !== -1 || c.indexOf("invest") !== -1) return "savings";
+    var needs = ["rent", "grocer", "gas", "utilit", "health", "childcare", "babysit", "loan", "insurance", "transport", "mortgage", "medical", "pharmacy", "tuition", "phone"];
+    for (var i = 0; i < needs.length; i++) if (c.indexOf(needs[i]) !== -1) return "needs";
+    return "wants";
+  }
+  function bucketOf(cat, catBuckets) {
+    var b = catBuckets && catBuckets[cat];
+    return (b === "needs" || b === "wants" || b === "savings") ? b : defaultBucket(cat);
+  }
+  function splitTotals(txs, y, m, catBuckets) {
+    var k = monthKey(y, m);
+    var out = { income: 0, needs: 0, wants: 0, saved: 0, spent: 0 };
+    var savingsSpent = 0;
+    (txs || []).forEach(function (t) {
+      if (!t || t.vacation || keyOf(t.date || "") !== k) return;
+      var amt = Number(t.amount) || 0;
+      if (t.type === "income") { out.income += amt; return; }
+      out.spent += amt;
+      var b = bucketOf(t.category, catBuckets);
+      if (b === "needs") out.needs += amt;
+      else if (b === "savings") savingsSpent += amt;
+      else out.wants += amt;
+    });
+    out.saved = savingsSpent + (out.income - out.spent);
+    ["income", "needs", "wants", "saved", "spent"].forEach(function (f) {
+      out[f] = Math.round(out[f] * 100) / 100;
+    });
+    return out;
+  }
+  function normalizeSplitTargets(t) {
+    function pct(v, dflt) { return typeof v === "number" && v >= 0 && v <= 100 ? v : dflt; }
+    t = t && typeof t === "object" ? t : {};
+    return { needs: pct(t.needs, 50), wants: pct(t.wants, 30), savings: pct(t.savings, 20) };
+  }
+  function renderSplit() {
+    var targets = normalizeSplitTargets(state.splitTargets);
+    $("splitTitle").textContent = "Needs / Wants / Saved · " + MONTHS[viewMonth] + " " + viewYear;
+    var s = splitTotals(state.txs, viewYear, viewMonth, state.catBuckets);
+    if (!(s.income > 0)) {
+      $("splitBody").innerHTML = '<p class="empty">No income logged for ' + MONTHS[viewMonth] + ' yet — the split shows once income comes in.</p>';
+      return;
+    }
+    function row(label, amt, target, color) {
+      var pct = Math.round(amt / s.income * 100);
+      var w = Math.max(0, Math.min(100, amt / s.income * 100));
+      return '<div class="split-row"><div class="split-head"><span><strong>' + label + '</strong> ' + money(amt) + '</span>' +
+        '<span>' + pct + '% of income · target ' + target + '%</span></div>' +
+        '<div class="split-track"><div class="split-fill" style="width:' + w + '%;background:' + color + '"></div>' +
+        '<div class="split-tick" style="left:' + Math.min(100, target) + '%"></div></div></div>';
+    }
+    $("splitBody").innerHTML =
+      row("Needs", s.needs, targets.needs, "var(--terra)") +
+      row("Wants", s.wants, targets.wants, "var(--amber)") +
+      row("Saved", s.saved, targets.savings, "var(--green)");
+  }
+  function renderBucketSettings() {
+    var targets = normalizeSplitTargets(state.splitTargets);
+    // Don't stomp a target field being typed in (same guard as the pay rate).
+    [["splitNeedsTarget", targets.needs], ["splitWantsTarget", targets.wants], ["splitSavedTarget", targets.savings]].forEach(function (pair) {
+      var el = $(pair[0]);
+      if (document.activeElement !== el) el.value = pair[1];
+    });
+    $("bucketList").innerHTML = state.categories.map(function (c) {
+      var b = bucketOf(c, state.catBuckets);
+      function opt(v, label) { return '<option value="' + v + '"' + (b === v ? " selected" : "") + '>' + label + '</option>'; }
+      return '<div class="bucket-row"><span>' + esc(c) + '</span>' +
+        '<select data-bucket-cat="' + esc(c) + '">' + opt("needs", "Needs") + opt("wants", "Wants") + opt("savings", "Savings") + '</select></div>';
+    }).join("");
+  }
+  $("bucketList").addEventListener("change", function (e) {
+    var sel = e.target.closest ? e.target.closest("[data-bucket-cat]") : null;
+    if (!sel) return;
+    state.catBuckets = state.catBuckets || {};
+    state.catBuckets[sel.getAttribute("data-bucket-cat")] = sel.value;
+    markDirty(); save(); render();
+  });
+  ["splitNeedsTarget", "splitWantsTarget", "splitSavedTarget"].forEach(function (id, i) {
+    $(id).addEventListener("change", function () {
+      var t = normalizeSplitTargets(state.splitTargets);
+      var key = ["needs", "wants", "savings"][i];
+      var v = parseFloat($(id).value);
+      t[key] = isNaN(v) ? t[key] : Math.min(100, Math.max(0, v));
+      state.splitTargets = t;
+      markDirty(); save(); render();
+    });
+  });
+
   function renderCategories() {
     var recCats = recurringCats();
     var standard = state.categories.filter(function (c) { return !recCats[c]; });
@@ -1132,6 +1262,7 @@
     var o = document.createElement("option"); o.value = "__new__"; o.textContent = "+ New category…"; rc.appendChild(o);
     syncRecNewCat();
     fillCardSelects();
+    renderBucketSettings();
   }
   function syncRecNewCat() {
     $("recNewCategory").style.display = $("recCategory").value === "__new__" ? "" : "none";
@@ -1147,6 +1278,7 @@
     cashflowCard.style.display = cf ? "" : "none";
     paychecksCard.style.display = pay ? "" : "none";
     insightsCard.style.display = (vac || cf || pay) ? "none" : "";
+    splitCard.style.display = (vac || cf || pay) ? "none" : "";
     recurringCard.style.display = (vac || cf || pay) ? "none" : "";
     budgetsCard.style.display = (vac || cf || pay) ? "none" : "";
     chartCard.style.display = (vac || cf || pay) ? "none" : "";
@@ -1208,6 +1340,7 @@
     monthSavedLabel.textContent = "Saved · " + MONTHS[viewMonth];
     monthLabel.textContent = MONTHS[viewMonth] + " " + viewYear;
     txListTitle.textContent = "Transactions · " + MONTHS[viewMonth] + " " + viewYear;
+    renderSplit();
 
     // budgets
     var spentByCat = {};
@@ -1895,7 +2028,7 @@
         var d = JSON.parse(r.result);
         if (!Array.isArray(d.txs)) throw new Error("bad file");
         var del = normalizeDeleted(d.deleted);
-        state = { txs: d.txs.filter(function (t) { return del.txs.indexOf(String(t.id)) === -1; }), categories: ensureDefaultCats(d.categories || DEFAULT_CATS.slice()), budgets: d.budgets || {}, sync: d.sync || state.sync, recurring: (d.recurring || []).filter(function (r) { return del.recurring.indexOf(String(r.id)) === -1; }), paychecks: (d.paychecks || []).filter(function (p) { return del.paychecks.indexOf(String(p.id)) === -1; }), taxRate: typeof d.taxRate === "number" ? d.taxRate : 0, deleted: del, vacation: normalizeVacation(d.vacation) };
+        state = { txs: d.txs.filter(function (t) { return del.txs.indexOf(String(t.id)) === -1; }), categories: ensureDefaultCats(d.categories || DEFAULT_CATS.slice()), budgets: d.budgets || {}, sync: d.sync || state.sync, recurring: (d.recurring || []).filter(function (r) { return del.recurring.indexOf(String(r.id)) === -1; }), paychecks: (d.paychecks || []).filter(function (p) { return del.paychecks.indexOf(String(p.id)) === -1; }), taxRate: typeof d.taxRate === "number" ? d.taxRate : 0, catBuckets: d.catBuckets && typeof d.catBuckets === "object" ? d.catBuckets : {}, splitTargets: normalizeSplitTargets(d.splitTargets), deleted: del, vacation: normalizeVacation(d.vacation) };
         state.vacation.pool = withoutDead(state.vacation.pool, "pool");
         state.sync.dirty = true;
         save(); renderCategories(); render();
@@ -1921,7 +2054,7 @@
     showSync(state.sync.url ? "Sync settings saved." : "Sync is off.", state.sync.url ? "ok" : "");
   });
   function syncPayload() {
-    return { txs: state.txs, categories: state.categories, budgets: state.budgets, recurring: state.recurring, paychecks: state.paychecks || [], taxRate: state.taxRate || 0, deleted: normalizeDeleted(state.deleted), vacation: normalizeVacation(state.vacation) };
+    return { txs: state.txs, categories: state.categories, budgets: state.budgets, recurring: state.recurring, paychecks: state.paychecks || [], taxRate: state.taxRate || 0, catBuckets: state.catBuckets || {}, splitTargets: normalizeSplitTargets(state.splitTargets), deleted: normalizeDeleted(state.deleted), vacation: normalizeVacation(state.vacation) };
   }
   // ---- end-to-end encryption for sync (2026-11-17) ----
   // With a passphrase set, the sync payload is encrypted on this device
@@ -2073,6 +2206,10 @@
         // Tax set-aside rate adopts the newer copy (older remotes have no
         // taxRate field — never let that reset the local rate).
         if (typeof remote.data.taxRate === "number") state.taxRate = remote.data.taxRate;
+        // Category buckets + split targets adopt the newer copy too
+        // (older remotes have neither field — keep the local ones).
+        if (remote.data.catBuckets) state.catBuckets = remote.data.catBuckets;
+        if (remote.data.splitTargets) state.splitTargets = normalizeSplitTargets(remote.data.splitTargets);
         // Trip name/budget adopt the newer copy (older remotes have no
         // vacation field — never let that reset the local trip).
         if (remote.data.vacation) {
@@ -2085,6 +2222,7 @@
         Object.keys(remote.data.budgets || {}).forEach(function (cat) {
           state.budgets[cat] = Object.assign({}, remote.data.budgets[cat], state.budgets[cat] || {});
         });
+        state.catBuckets = Object.assign({}, remote.data.catBuckets || {}, state.catBuckets || {});
       }
       // Normalize categories after the merge: drops retired categories
       // (Transport) a stale device may have sent back, and adds any
