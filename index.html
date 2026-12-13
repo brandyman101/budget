@@ -811,15 +811,16 @@
   // Removes a trailing "Pay Over Time" / "Pay In Full" from transaction
   // notes (the Amex plan type that used to be swept into descriptions).
   // Returns true if any note changed. Idempotent: a clean note is a no-op.
-  // Strip a leading Samsung Pay marker from a merchant description:
-  // "SAMPAY *STARBUCKS" -> "STARBUCKS". The purchase still imports, just
-  // without the payment-method prefix (Avi, 2026-11-16). Leading only,
-  // case-insensitive; "samsung pay" covers the long form some statements
-  // print. A bare "SAMPAY" (no merchant) strips to "" and the caller
-  // drops the row; a bare "samsung" (buying a Samsung product) is
+  // Strip a leading phone-wallet marker from a merchant description:
+  // "SAMPAY *STARBUCKS" -> "STARBUCKS", "AplPay STARBUCKS" -> "STARBUCKS".
+  // The purchase still imports, just without the payment-method prefix
+  // (Samsung Pay: Avi, 2026-11-16; Apple Pay: 2026-12-12). Leading only,
+  // case-insensitive; the long forms cover statements that spell them
+  // out. A bare marker (no merchant) strips to "" and the caller drops
+  // the row; a bare "samsung" or "apple" (buying the product) is
   // untouched.
-  function stripSampay(desc) {
-    return desc.replace(/^(sampay|samsung pay)\s*[*•·\-–—:]*\s*/i, "").trim();
+  function stripWalletPrefix(desc) {
+    return desc.replace(/^(sampay|samsung pay|aplpay|apple pay)\s*[*•·\-–—:]*\s*/i, "").trim();
   }
 
   function cleanTypeWords(txs) {
@@ -827,7 +828,7 @@
     (txs || []).forEach(function (t) {
       if (typeof t.note === "string") {
         var cleaned = t.note.replace(/(^|\s+)(pay over time|pay in full)$/i, "").trim();
-        cleaned = stripSampay(cleaned);
+        cleaned = stripWalletPrefix(cleaned);
         if (cleaned !== t.note) { t.note = cleaned; changed = true; }
       }
     });
@@ -2385,9 +2386,9 @@
       // "Pay In Full" as the last column, so it lands at the end of the
       // description). Trailing only, so merchant names are never touched.
       desc = desc.replace(/(^|\s+)(pay over time|pay in full)$/i, "").trim();
-      // Strip a leading Samsung Pay marker (see stripSampay). A bare
-      // "SAMPAY" with no merchant strips to "" and is dropped below.
-      desc = stripSampay(desc);
+      // Strip a leading phone-wallet marker (see stripWalletPrefix). A
+      // bare marker with no merchant strips to "" and is dropped below.
+      desc = stripWalletPrefix(desc);
       if (!desc || desc.length < 2) return;
       if (/^(total|balance|payment)\b/i.test(desc)) return;
       rows.push({
@@ -2513,7 +2514,7 @@
       var date = csvDateToIso(r[cols.date]);
       // Amex pads descriptions with runs of spaces; collapse them.
       var desc = String(r[cols.desc] || "").replace(/\s+/g, " ").trim();
-      desc = stripSampay(desc.replace(/(^|\s+)(pay over time|pay in full)$/i, "").trim());
+      desc = stripWalletPrefix(desc.replace(/(^|\s+)(pay over time|pay in full)$/i, "").trim());
       if (!date || !desc || desc.length < 2) return;
       if (/^(total|balance|payment)\b/i.test(desc)) return;
       var isPayment = /\b(payment|autopay|auto pay)\b/i.test(desc);
