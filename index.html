@@ -497,7 +497,7 @@
 
   <div class="card" id="importCard">
     <h2>Import from screenshot or PDF</h2>
-    <p class="hint" style="margin-top:0;margin-bottom:10px">Snap a photo of your card statement, or upload statement PDFs — you can pick several at once. The text is read on this device — your files are never uploaded anywhere.</p>
+    <p class="hint" style="margin-top:0;margin-bottom:10px">Snap a photo of your card statement, or upload statement PDFs or CSV files — you can pick several at once. The text is read on this device — your files are never uploaded anywhere.</p>
     <div class="form-row">
       <div>
         <label for="importCardSel">Card for this import (optional)</label>
@@ -513,6 +513,9 @@
     </label>
     <label class="import-drop" for="importPdf">📄 Tap to choose PDF statements
       <input type="file" id="importPdf" accept="application/pdf,.pdf" multiple style="display:none">
+    </label>
+    <label class="import-drop" for="importCsv">🧾 Tap to choose CSV files
+      <input type="file" id="importCsv" accept=".csv,text/csv" multiple style="display:none">
     </label>
     <div class="import-status" id="importStatus"></div>
     <div id="previewList"></div>
@@ -2406,6 +2409,143 @@
     });
   }
 
+  // ---- CSV import (2026-12-12) ----
+  // Bank/card CSV downloads (Amex, Discover, generic), read on-device
+  // into the same preview as screenshot/PDF imports. Columns are found
+  // by header name; the charge sign convention is detected from any
+  // payment row (Amex/Discover: charges positive, payments negative;
+  // Chase-style files flip both).
+  function parseCsv(text) {
+    var rows = [], row = [], field = "", inQuotes = false;
+    text = String(text || "").replace(/^﻿/, "");
+    for (var i = 0; i < text.length; i++) {
+      var c = text[i];
+      if (inQuotes) {
+        if (c === '"') {
+          if (text[i + 1] === '"') { field += '"'; i++; }
+          else inQuotes = false;
+        } else field += c;
+      } else if (c === '"') {
+        inQuotes = true;
+      } else if (c === ",") {
+        row.push(field); field = "";
+      } else if (c === "\n" || c === "\r") {
+        if (c === "\r" && text[i + 1] === "\n") i++;
+        row.push(field); field = "";
+        rows.push(row); row = [];
+      } else field += c;
+    }
+    if (field !== "" || row.length) { row.push(field); rows.push(row); }
+    return rows;
+  }
+
+  function csvDateToIso(s) {
+    s = String(s || "").trim();
+    var m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m) return m[1] + "-" + String(+m[2]).padStart(2, "0") + "-" + String(+m[3]).padStart(2, "0");
+    m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+    if (m) {
+      var y = +m[3]; if (y < 100) y += 2000;
+      var mo = +m[1], day = +m[2];
+      if (mo >= 1 && mo <= 12 && day >= 1 && day <= 31)
+        return y + "-" + String(mo).padStart(2, "0") + "-" + String(day).padStart(2, "0");
+    }
+    return null;
+  }
+
+  function csvAmount(s) {
+    s = String(s || "").trim();
+    if (!s) return null;
+    var neg = /^\(.*\)$/.test(s) || /-$/.test(s);
+    var n = parseFloat(s.replace(/[$,()]/g, "").replace(/-$/, ""));
+    if (isNaN(n)) return null;
+    return neg ? -Math.abs(n) : n;
+  }
+
+  function dedupeImportRows(rows) {
+    var seen = {};
+    return rows.filter(function (r) {
+      var k = r.date + "|" + r.amount + "|" + r.desc.toLowerCase();
+      if (seen[k]) return false;
+      seen[k] = true;
+      return true;
+    });
+  }
+
+  function parseCsvTransactions(text) {
+    var grid = parseCsv(text).filter(function (r) {
+      return r.some(function (c) { return String(c).trim() !== ""; });
+    });
+    if (!grid.length) return [];
+    // Find the header row: a date column, a description column, and an
+    // amount column (or a debit/credit pair). Some exports put a title
+    // line or two above the headers, so scan the first few rows.
+    var dateNames = ["date", "trans. date", "transaction date", "posted date", "post date", "posting date"];
+    var descNames = ["description", "merchant", "name", "memo", "payee", "details"];
+    var cols = null, headerIdx = -1;
+    for (var h = 0; h < Math.min(grid.length, 10) && !cols; h++) {
+      var heads = grid[h].map(function (c) { return String(c).trim().toLowerCase(); });
+      var find = function (names) {
+        for (var i = 0; i < heads.length; i++) if (names.indexOf(heads[i]) !== -1) return i;
+        return -1;
+      };
+      var d = find(dateNames), desc = find(descNames);
+      var amt = find(["amount"]), debit = find(["debit", "withdrawal"]), credit = find(["credit", "deposit"]);
+      if (d !== -1 && desc !== -1 && (amt !== -1 || (debit !== -1 && credit !== -1))) {
+        cols = { date: d, desc: desc, amount: amt, debit: debit, credit: credit };
+        headerIdx = h;
+      }
+    }
+    if (!cols) return [];
+    var data = grid.slice(headerIdx + 1);
+    // Charge sign convention, from the first payment row if there is one.
+    var chargeSign = 1;
+    if (cols.amount !== -1) {
+      for (var p = 0; p < data.length; p++) {
+        if (/\b(payment|autopay|auto pay)\b/i.test(data[p][cols.desc] || "")) {
+          var pa = csvAmount(data[p][cols.amount]);
+          if (pa) { chargeSign = pa < 0 ? 1 : -1; break; }
+        }
+      }
+    }
+    var rows = [];
+    data.forEach(function (r) {
+      var date = csvDateToIso(r[cols.date]);
+      // Amex pads descriptions with runs of spaces; collapse them.
+      var desc = String(r[cols.desc] || "").replace(/\s+/g, " ").trim();
+      desc = stripSampay(desc.replace(/(^|\s+)(pay over time|pay in full)$/i, "").trim());
+      if (!date || !desc || desc.length < 2) return;
+      if (/^(total|balance|payment)\b/i.test(desc)) return;
+      var isPayment = /\b(payment|autopay|auto pay)\b/i.test(desc);
+      var type, amount;
+      if (cols.amount !== -1) {
+        var raw = csvAmount(r[cols.amount]);
+        if (raw === null || raw === 0) return;
+        if (isPayment) return; // card payments are not spending or income
+        type = (raw > 0) === (chargeSign > 0) ? "expense" : "income";
+        amount = Math.abs(raw);
+      } else {
+        var dr = csvAmount(r[cols.debit]), cr = csvAmount(r[cols.credit]);
+        if (dr) { type = "expense"; amount = Math.abs(dr); }
+        else if (cr) {
+          if (isPayment) return;
+          type = "income"; amount = Math.abs(cr);
+        } else return;
+      }
+      amount = Math.round(amount * 100) / 100;
+      if (!amount) return;
+      rows.push({
+        date: date,
+        desc: desc,
+        amount: amount,
+        type: type,
+        category: type === "income" ? "Other" : guessCategory(desc),
+        note: type === "income" ? "Refund/credit: " + desc : ""
+      });
+    });
+    return dedupeImportRows(rows);
+  }
+
   function isDuplicate(r) {
     return state.txs.some(function (t) {
       return t.date === r.date && Math.abs(t.amount - r.amount) < 0.005 && t.type === r.type;
@@ -2457,7 +2597,7 @@
     return tryNext(0);
   }
 
-  // Shared finish for screenshot + PDF: parsed rows -> preview table + status.
+  // Shared finish for screenshot + PDF + CSV: parsed rows -> preview table + status.
   // Returns true if any rows were found.
   function finishImport(rows) {
     if (!rows.length) return false;
@@ -2666,6 +2806,41 @@
       }
     }).catch(function (err) {
       showImport("Could not read those PDFs: " + err.message, "err");
+    });
+  });
+
+  $("importCsv").addEventListener("change", function (e) {
+    var files = Array.prototype.slice.call(e.target.files);
+    e.target.value = "";
+    if (!files.length) return;
+    parsedRows = [];
+    renderPreview();
+    showImport("Reading " + files.length + " CSV file" + (files.length === 1 ? "" : "s") + "…");
+    var allRows = [], errors = [];
+    var chain = Promise.resolve();
+    files.forEach(function (file) {
+      chain = chain.then(function () {
+        return file.text().then(function (text) {
+          allRows = allRows.concat(parseCsvTransactions(text));
+        }).catch(function (err) {
+          errors.push(file.name + ": " + err.message);
+        });
+      });
+    });
+    chain.then(function () {
+      // De-dupe across files too, so overlapping downloads list each
+      // transaction once.
+      if (finishImport(dedupeImportRows(allRows))) {
+        if (errors.length) {
+          showImport(importStatus.textContent + " (" + errors.length + " file" +
+            (errors.length === 1 ? "" : "s") + " could not be read.)", "ok");
+        }
+        return;
+      }
+      showImport(errors.length
+        ? "No transactions found, and " + errors.length + " file" +
+          (errors.length === 1 ? "" : "s") + " could not be read: " + errors.join("; ")
+        : "No transactions found in those CSV files. The file needs a header row with date, description and amount columns.", "err");
     });
   });
 
