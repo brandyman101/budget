@@ -253,6 +253,25 @@
     display: flex; align-items: center; justify-content: center;
   }
   .fab:active { transform: scale(0.95); }
+  /* Floating month pill: switch months without scrolling back to the
+     month nav (Avi, 2026-12-12). Mirrors the nav arrows; shown on the
+     two month views (Monthly, Cash Flow) only. */
+  .month-pill {
+    position: fixed; z-index: 30;
+    left: 50%; transform: translateX(-50%);
+    bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+    display: flex; align-items: center; gap: 2px;
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 999px; box-shadow: 0 4px 12px rgba(0,0,0,0.18);
+    padding: 4px 6px;
+  }
+  .month-pill button {
+    background: none; border: none; cursor: pointer;
+    color: var(--ink); font-size: 1.35rem; line-height: 1;
+    min-width: 44px; min-height: 44px; border-radius: 999px;
+  }
+  .month-pill button:active { background: var(--track); }
+  .month-pill span { min-width: 92px; text-align: center; font-weight: 600; font-size: 0.95rem; }
   .pool-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .pool-row:last-child { border-bottom: none; }
   .hint { font-size: 0.85rem; color: var(--muted); margin-top: 6px; }
@@ -614,6 +633,11 @@
   <button id="viewPaychecks"><span class="tab-icon">💼</span><span>Paychecks</span></button>
 </nav>
 <button class="fab" id="fabAdd" aria-label="Add transaction">+</button>
+<div class="month-pill" id="monthPill">
+  <button id="pillPrev" aria-label="Previous month">‹</button>
+  <span id="pillMonthLabel"></span>
+  <button id="pillNext" aria-label="Next month">›</button>
+</div>
 
 <script>
 (function () {
@@ -1290,6 +1314,8 @@
     txCard.style.display = (cf || pay) ? "none" : "";
     addForm.style.display = (cf || pay) ? "none" : "";
     monthNav.style.display = (vac || pay) ? "none" : "";
+    $("monthPill").style.display = (vac || pay) ? "none" : "";
+    $("pillMonthLabel").textContent = MONTHS[viewMonth] + " " + viewYear;
     $("viewMonthly").className = viewMode === "monthly" ? "active-view" : "";
     $("viewVacation").className = vac ? "active-view" : "";
     $("viewCashflow").className = cf ? "active-view" : "";
@@ -2007,12 +2033,30 @@
     save(); render();
   });
 
-  $("prevMonth").addEventListener("click", function () {
-    var d = new Date(viewYear, viewMonth - 1, 1); viewYear = d.getFullYear(); viewMonth = d.getMonth(); render();
-  });
-  $("nextMonth").addEventListener("click", function () {
-    var d = new Date(viewYear, viewMonth + 1, 1); viewYear = d.getFullYear(); viewMonth = d.getMonth(); render();
-  });
+  function shiftMonth(delta) {
+    var d = new Date(viewYear, viewMonth + delta, 1);
+    viewYear = d.getFullYear(); viewMonth = d.getMonth(); render();
+  }
+  $("prevMonth").addEventListener("click", function () { shiftMonth(-1); });
+  $("nextMonth").addEventListener("click", function () { shiftMonth(1); });
+  $("pillPrev").addEventListener("click", function () { shiftMonth(-1); });
+  $("pillNext").addEventListener("click", function () { shiftMonth(1); });
+  // Swipe left/right to flip months (Avi, 2026-12-12). Mostly-horizontal
+  // swipes only, and never when the touch starts on a control or the
+  // horizontally scrolling category tabs.
+  var swipeStart = null;
+  document.addEventListener("touchstart", function (e) {
+    if (e.touches.length !== 1 || viewMode === "vacation" || viewMode === "paychecks") { swipeStart = null; return; }
+    if (e.target.closest && e.target.closest("input, select, textarea, button, a, label, #txCatTabs, .month-pill, .tab-bar")) { swipeStart = null; return; }
+    swipeStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  }, { passive: true });
+  document.addEventListener("touchend", function (e) {
+    if (!swipeStart || !e.changedTouches.length) return;
+    var dx = e.changedTouches[0].clientX - swipeStart.x;
+    var dy = e.changedTouches[0].clientY - swipeStart.y;
+    swipeStart = null;
+    if (Math.abs(dx) >= 60 && Math.abs(dx) > 2 * Math.abs(dy)) shiftMonth(dx < 0 ? 1 : -1);
+  }, { passive: true });
 
   // export / import
   $("exportBtn").addEventListener("click", function () {
