@@ -205,6 +205,10 @@
   .donut-amt { font-weight: 700; }
   .donut-pct { color: var(--muted); font-size: 0.85rem; width: 48px; text-align: right; }
   .chart-bar.current { background: var(--ink); }
+  .chart-bar.neg { background: var(--red); }
+  .sankey-lab { font-size: 12px; fill: var(--ink); dominant-baseline: middle; }
+  .roll-toggle { background: none; border: none; cursor: pointer; color: var(--muted); font-size: 15px; padding: 2px 4px; opacity: 0.55; }
+  .roll-toggle.on { color: var(--green); opacity: 1; font-weight: 700; }
   .chart-lab { font-size: 0.7rem; color: var(--muted); margin-top: 6px; }
   /* Settings */
   .settings-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
@@ -373,6 +377,12 @@
     <div id="splitBody"></div>
   </div>
 
+  <div class="card" id="billsCard" style="display:none">
+    <h2>📅 Upcoming bills</h2>
+    <div id="billsList"></div>
+    <p class="hint" id="billsHint"></p>
+  </div>
+
   <div class="card">
     <div class="month-nav" id="monthNav">
       <button id="prevMonth" aria-label="Previous month">‹ Prev</button>
@@ -427,6 +437,32 @@
   <div class="card" id="cashflowCard" style="display:none">
     <h2 id="cashflowTitle">Cash flow</h2>
     <div id="cashflowBody"></div>
+    <div id="sankeyBody"></div>
+  </div>
+
+  <div class="card" id="netWorthCard" style="display:none">
+    <h2>Net worth</h2>
+    <div id="netWorthBody"></div>
+    <div id="accountsList"></div>
+    <div class="form-row" style="margin-top:12px">
+      <div>
+        <label for="acctName">Account name</label>
+        <input type="text" id="acctName" placeholder="e.g. Checking">
+      </div>
+      <div>
+        <label for="acctKind">Type</label>
+        <select id="acctKind">
+          <option value="asset">Asset (money I have)</option>
+          <option value="debt">Debt (money I owe)</option>
+        </select>
+      </div>
+      <div>
+        <label for="acctBalance">Balance ($)</label>
+        <input type="number" id="acctBalance" inputmode="decimal" min="0" step="0.01" placeholder="0.00">
+      </div>
+    </div>
+    <button id="addAccount" style="margin-top:10px">Add account</button>
+    <p class="hint">Update each balance about once a month — the chart keeps one snapshot per month. Balances sync encrypted like everything else.</p>
   </div>
 
   <div class="card" id="paychecksCard" style="display:none">
@@ -605,6 +641,25 @@
         <div id="bucketList"></div>
         <p class="hint">Each category counts toward one bucket in the Needs / Wants / Saved card. Saved is the income left after needs and wants.</p>
       </div>
+      <div style="margin-top:16px">
+        <label>Categorization rules</label>
+        <div id="rulesList"></div>
+        <div class="form-row" style="margin-top:8px">
+          <div>
+            <label for="ruleMatch">Description contains</label>
+            <input type="text" id="ruleMatch" placeholder="e.g. STARBUCKS">
+          </div>
+          <div>
+            <label for="ruleCategory">Category</label>
+            <select id="ruleCategory"></select>
+          </div>
+        </div>
+        <div class="settings-row">
+          <button class="btn-secondary" id="addRule">Add rule</button>
+          <button class="btn-secondary" id="applyRules">Apply rules to existing</button>
+        </div>
+        <p class="hint" id="rulesHint">Rules run before the built-in guesses on every import. Changing a category in the import preview teaches a rule automatically.</p>
+      </div>
       <div class="settings-row">
         <button class="btn-secondary" id="exportBtn">Export data (JSON)</button>
         <button class="btn-secondary" id="importBtn">Import data</button>
@@ -636,6 +691,7 @@
   <button id="viewCashflow"><span class="tab-icon">📊</span><span>Cash Flow</span></button>
   <button id="viewVacation"><span class="tab-icon">✈️</span><span>Vacation</span></button>
   <button id="viewPaychecks"><span class="tab-icon">💼</span><span>Paychecks</span></button>
+  <button id="viewNetWorth"><span class="tab-icon">📈</span><span>Worth</span></button>
 </nav>
 <button class="fab" id="fabAdd" aria-label="Add transaction">+</button>
 <div class="month-pill" id="monthPill">
@@ -694,7 +750,7 @@
   // View mode (Monthly | Cash Flow | Vacation | Paychecks) is per-device
   // UI state, remembered locally like the collapsible sections — never synced.
   var _savedView = loadUiState().viewMode;
-  var viewMode = (_savedView === "vacation" || _savedView === "cashflow" || _savedView === "paychecks") ? _savedView : "monthly";
+  var viewMode = (_savedView === "vacation" || _savedView === "cashflow" || _savedView === "paychecks" || _savedView === "networth") ? _savedView : "monthly";
   // Transaction-list card filter ("all", a card name, or "__none__") —
   // per-device UI state like the view mode, never synced.
   var txCardFilter = loadUiState().txCardFilter || "all";
@@ -780,9 +836,9 @@
   // are kept (the list stays tiny) and travel with the sync payload so
   // every device honors them.
   function normalizeDeleted(del) {
-    var out = { txs: [], recurring: [], pool: [], paychecks: [], trips: [] };
+    var out = { txs: [], recurring: [], pool: [], paychecks: [], trips: [], rules: [], accounts: [] };
     if (del) {
-      ["txs", "recurring", "pool", "paychecks", "trips"].forEach(function (kind) {
+      ["txs", "recurring", "pool", "paychecks", "trips", "rules", "accounts"].forEach(function (kind) {
         (del[kind] || []).forEach(function (id) {
           var s = String(id);
           if (out[kind].indexOf(s) === -1) out[kind].push(s);
@@ -816,6 +872,11 @@
         d.catBuckets = d.catBuckets && typeof d.catBuckets === "object" ? d.catBuckets : {};
         d.splitTargets = normalizeSplitTargets(d.splitTargets);
         d.deleted = normalizeDeleted(d.deleted);
+        d.rules = Array.isArray(d.rules) ? d.rules.filter(function (r) { return r && r.match && r.category; }) : [];
+        d.billIgnores = Array.isArray(d.billIgnores) ? d.billIgnores : [];
+        d.accounts = Array.isArray(d.accounts) ? d.accounts.filter(function (a) { return a && a.name; }) : [];
+        d.netWorthHistory = Array.isArray(d.netWorthHistory) ? d.netWorthHistory : [];
+        d.rolloverCats = (d.rolloverCats && typeof d.rolloverCats === "object") ? d.rolloverCats : {};
         d.vacation = normalizeVacation(d.vacation);
         // Multiple trips (2026-12-13): migrate the single legacy trip
         // into the trips list. A device with real data pushes the
@@ -829,7 +890,7 @@
         return d;
       }
     } catch (e) { /* corrupted storage: start fresh */ }
-    return { txs: [], categories: DEFAULT_CATS.slice(), budgets: {}, sync: {}, recurring: [], paychecks: [], taxRate: 0, catBuckets: {}, splitTargets: { needs: 50, wants: 30, savings: 20 }, deleted: { txs: [], recurring: [], pool: [], paychecks: [], trips: [] }, vacation: { name: "Aruba", budget: 0, pool: [] }, trips: [{ id: "trip-1", name: "Aruba", budget: 0, pool: [], updatedAt: 0 }] };
+    return { txs: [], categories: DEFAULT_CATS.slice(), budgets: {}, sync: {}, recurring: [], paychecks: [], taxRate: 0, catBuckets: {}, splitTargets: { needs: 50, wants: 30, savings: 20 }, deleted: { txs: [], recurring: [], pool: [], paychecks: [], trips: [], rules: [], accounts: [] }, vacation: { name: "Aruba", budget: 0, pool: [] }, trips: [{ id: "trip-1", name: "Aruba", budget: 0, pool: [], updatedAt: 0 }], rules: [], billIgnores: [], accounts: [], netWorthHistory: [], rolloverCats: {} };
   }
   // Trip fund: { name, budget, pool: [{id, amount, date}] }. Saved data
   // from before this feature has no vacation field; default the trip to
@@ -1037,6 +1098,208 @@
     (trip.pool || []).forEach(function (p) { s += p.amount; });
     return s;
   }
+  // ---- Upcoming bills (Monarch-style, 2026-12-14) ----
+  // Detects recurring charges from transaction history: same merchant,
+  // 3+ times, steady cadence (weekly/biweekly/monthly/quarterly/yearly),
+  // amounts in the same ballpark, still active. Pure function of the
+  // transaction list + today, so it is Node-tested.
+  function detectRecurring(txs, todayStr) {
+    var groups = {};
+    (txs || []).forEach(function (t) {
+      if (t.type !== "expense" || t.vacation || !t.date) return;
+      var key = merchantKey(t.note || "");
+      if (key.length < 3) return;
+      (groups[key] = groups[key] || []).push(t);
+    });
+    var today = new Date(todayStr + "T12:00:00");
+    var out = [];
+    Object.keys(groups).forEach(function (key) {
+      var list = groups[key].slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+      if (list.length < 3) return;
+      var gaps = [];
+      for (var i = 1; i < list.length; i++) {
+        gaps.push(Math.round((new Date(list[i].date + "T12:00:00") - new Date(list[i - 1].date + "T12:00:00")) / 86400000));
+      }
+      gaps.sort(function (a, b) { return a - b; });
+      var gap = gaps[Math.floor(gaps.length / 2)];
+      var cadence = null;
+      if (gap >= 6 && gap <= 8) cadence = "Weekly";
+      else if (gap >= 12 && gap <= 16) cadence = "Every 2 weeks";
+      else if (gap >= 25 && gap <= 35) cadence = "Monthly";
+      else if (gap >= 85 && gap <= 95) cadence = "Quarterly";
+      else if (gap >= 355 && gap <= 375) cadence = "Yearly";
+      if (!cadence) return;
+      var amounts = list.map(function (t) { return t.amount; }).sort(function (a, b) { return a - b; });
+      if (amounts[amounts.length - 1] > amounts[0] * 1.6 + 2) return;
+      var last = list[list.length - 1];
+      var lastDate = new Date(last.date + "T12:00:00");
+      // Still active: last charge within 1.5 cadences of today.
+      if ((today - lastDate) / 86400000 > gap * 1.5 + 3) return;
+      // Monthly-and-slower bills land on the same day of the month;
+      // weekly ones just add the gap.
+      var months = cadence === "Monthly" ? 1 : cadence === "Quarterly" ? 3 : cadence === "Yearly" ? 12 : 0;
+      function advance(d) {
+        if (!months) return new Date(d.getTime() + gap * 86400000);
+        var y = d.getFullYear(), m = d.getMonth() + months;
+        var day = Math.min(d.getDate(), new Date(y, m + 1, 0).getDate());
+        return new Date(y, m, day, 12);
+      }
+      var next = advance(lastDate);
+      while (next < today) next = advance(next);
+      out.push({
+        key: key,
+        name: last.note || key,
+        amount: amounts[Math.floor(amounts.length / 2)],
+        cadence: cadence,
+        nextDate: next.toISOString().slice(0, 10),
+        count: list.length,
+        detected: true
+      });
+    });
+    return out.sort(function (a, b) { return a.nextDate < b.nextDate ? -1 : 1; });
+  }
+  function upcomingBills() {
+    var todayStr = localToday();
+    var today = new Date(todayStr + "T12:00:00");
+    var ignores = state.billIgnores || [];
+    var manualKeys = (state.recurring || []).map(function (r) { return merchantKey(r.note || ""); });
+    var bills = detectRecurring(state.txs, todayStr).filter(function (b) {
+      return ignores.indexOf(b.key) === -1 && manualKeys.indexOf(b.key) === -1;
+    });
+    (state.recurring || []).forEach(function (r) {
+      if (r.type !== "expense") return;
+      var day = Math.min(Math.max(r.day || 1, 1), 31);
+      var d = new Date(today.getFullYear(), today.getMonth(), Math.min(day, new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate()));
+      if (d < today) d = new Date(today.getFullYear(), today.getMonth() + 1, Math.min(day, new Date(today.getFullYear(), today.getMonth() + 2, 0).getDate()));
+      bills.push({
+        key: "manual-" + r.id,
+        name: r.note || r.category,
+        amount: r.amount,
+        cadence: "Monthly",
+        nextDate: d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"),
+        detected: false
+      });
+    });
+    return bills.sort(function (a, b) { return a.nextDate < b.nextDate ? -1 : 1; });
+  }
+  // ---- Net worth (Monarch-style, 2026-12-14) ----
+  // Accounts with balances Avi updates monthly; one history snapshot
+  // per month, written whenever a balance changes.
+  function netWorthTotals(accounts) {
+    var assets = 0, debts = 0;
+    (accounts || []).forEach(function (a) {
+      var bal = Math.abs(Number(a.balance) || 0);
+      if (a.kind === "debt") debts += bal; else assets += bal;
+    });
+    return { assets: assets, debts: debts, net: assets - debts };
+  }
+  function snapshotNetWorth() {
+    var t = netWorthTotals(state.accounts);
+    var month = localToday().slice(0, 7);
+    state.netWorthHistory = state.netWorthHistory || [];
+    var entry = null;
+    state.netWorthHistory.forEach(function (h) { if (h.month === month) entry = h; });
+    if (!entry) { entry = { month: month }; state.netWorthHistory.push(entry); }
+    entry.assets = t.assets; entry.debts = t.debts; entry.net = t.net;
+    entry.updatedAt = Date.now();
+    state.netWorthHistory.sort(function (a, b) { return a.month < b.month ? -1 : 1; });
+  }
+  function renderNetWorthHeader() {
+    var t = netWorthTotals(state.accounts);
+    balanceLabel.textContent = "Net worth";
+    balanceValue.textContent = money(t.net);
+    balanceValue.className = "value";
+    monthIncomeLabel.textContent = "Assets";
+    monthIncome.textContent = money(t.assets);
+    monthIncome.className = "value pos";
+    monthSpentLabel.textContent = "Debts";
+    monthSpent.textContent = money(t.debts);
+    monthSpent.className = "value neg";
+    monthSavedLabel.textContent = "Accounts";
+    monthSaved.textContent = String((state.accounts || []).length);
+    monthSaved.className = "value";
+  }
+  function renderNetWorth() {
+    var accounts = (state.accounts || []).slice().sort(function (a, b) {
+      if (a.kind !== b.kind) return a.kind === "asset" ? -1 : 1;
+      return String(a.name).localeCompare(String(b.name));
+    });
+    var hist = (state.netWorthHistory || []).slice(-12);
+    var chart = "";
+    if (hist.length > 1) {
+      var max = Math.max.apply(null, hist.map(function (h) { return Math.abs(h.net); }).concat([1]));
+      chart = '<div class="chart" style="margin-bottom:12px">' + hist.map(function (h) {
+        var pct = Math.max(4, Math.round(Math.abs(h.net) / max * 100));
+        return '<div class="chart-col"><div class="chart-bar' + (h.net < 0 ? " neg" : "") +
+          '" data-h="' + pct + '" style="height:4px"></div>' +
+          '<div class="chart-label">' + esc(h.month.slice(5)) + "/" + esc(h.month.slice(2, 4)) + "</div></div>";
+      }).join("") + "</div>";
+    }
+    $("netWorthBody").innerHTML = chart;
+    $("accountsList").innerHTML = accounts.length ? accounts.map(function (a) {
+      return '<div class="pool-row"><span>' + esc(a.name) +
+        ' <span class="hint" style="margin:0">· ' + (a.kind === "debt" ? "debt" : "asset") + "</span></span>" +
+        '<span style="display:flex;align-items:center;gap:6px">' +
+        '<input type="number" inputmode="decimal" min="0" step="0.01" data-acct="' + a.id +
+        '" value="' + (Number(a.balance) || 0) + '" style="width:110px" aria-label="Balance for ' + esc(a.name) + '">' +
+        '<button class="tx-del" data-del-acct="' + a.id + '" aria-label="Delete account">×</button></span></div>';
+    }).join("") : '<p class="empty">No accounts yet. Add checking, savings, credit cards, loans — whatever makes up the picture.</p>';
+    $("accountsList").querySelectorAll("[data-acct]").forEach(function (inp) {
+      inp.addEventListener("change", function () {
+        var acct = null;
+        (state.accounts || []).forEach(function (a) {
+          if (String(a.id) === inp.getAttribute("data-acct")) acct = a;
+        });
+        if (!acct) return;
+        acct.balance = Math.abs(parseFloat(inp.value) || 0);
+        acct.updatedAt = Date.now();
+        snapshotNetWorth();
+        markDirty();
+        save(); render();
+      });
+    });
+    $("accountsList").querySelectorAll("[data-del-acct]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        tombstone("accounts", btn.getAttribute("data-del-acct"));
+        state.accounts = (state.accounts || []).filter(function (a) {
+          return String(a.id) !== btn.getAttribute("data-del-acct");
+        });
+        snapshotNetWorth();
+        markDirty();
+        save(); render();
+      });
+    });
+    animateBars();
+  }
+  function renderBills() {
+    var card = $("billsCard");
+    if (viewMode !== "monthly") { card.style.display = "none"; return; }
+    var bills = upcomingBills();
+    if (!bills.length) { card.style.display = "none"; return; }
+    card.style.display = "";
+    var today = new Date(localToday() + "T12:00:00");
+    var total30 = 0;
+    $("billsList").innerHTML = bills.map(function (b) {
+      var days = Math.round((new Date(b.nextDate + "T12:00:00") - today) / 86400000);
+      if (days <= 30) total30 += b.amount;
+      var when = days <= 0 ? "today" : days === 1 ? "tomorrow" : "in " + days + " days";
+      return '<div class="pool-row"><span>' + esc(b.name) +
+        ' <span class="hint" style="margin:0">· ' + b.cadence.toLowerCase() + " · " + esc(b.nextDate) + " (" + when + ")</span></span>" +
+        '<span><strong>' + money(b.amount) + "</strong>" +
+        (b.detected ? ' <button class="tx-del" data-ignore-bill="' + esc(b.key) + '" aria-label="Not a bill">×</button>' : "") +
+        "</span></div>";
+    }).join("");
+    $("billsHint").textContent = "About " + money(total30) + " in bills due in the next 30 days. " +
+      "Detected from your history — × hides one that isn't a bill.";
+    $("billsList").querySelectorAll("[data-ignore-bill]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        state.billIgnores = state.billIgnores || [];
+        state.billIgnores.push(btn.getAttribute("data-ignore-bill"));
+        markDirty();
+        save(); renderBills();
+      });
+    });
+  }
   // Budget for a category in a given month: the most recent budget set on or before that month.
   function budgetFor(cat, y, m) {
     var entries = state.budgets[cat];
@@ -1047,6 +1310,32 @@
   }
   // Same as budgetFor, but over a passed-in budgets object (keeps
   // computeInsights free of global state so it can be tested alone).
+  // Budget rollovers (Monarch-style, 2026-12-14): for categories Avi
+  // toggles on, last month's leftover (or overspend) carries into this
+  // month's budget, accumulating month over month. Carry stops at the
+  // first month a budget was set for the category.
+  function spentCatMonth(cat, y, m) {
+    var key = monthKey(y, m), s = 0;
+    state.txs.forEach(function (t) {
+      if (t.type === "expense" && !t.vacation && t.category === cat && keyOf(t.date) === key) s += t.amount;
+    });
+    return s;
+  }
+  function effectiveBudget(cat, y, m, depth) {
+    var base = budgetFor(cat, y, m);
+    if (!state.rolloverCats || !state.rolloverCats[cat] || base <= 0) {
+      return { base: base, carry: 0, effective: base };
+    }
+    depth = depth || 0;
+    var prev = new Date(y, m - 1, 1);
+    var py = prev.getFullYear(), pm = prev.getMonth();
+    var prevBase = budgetFor(cat, py, pm);
+    var carry = 0;
+    if (prevBase > 0 && depth < 36) {
+      carry = effectiveBudget(cat, py, pm, depth + 1).effective - spentCatMonth(cat, py, pm);
+    }
+    return { base: base, carry: carry, effective: base + carry };
+  }
   function budgetForIn(budgets, cat, y, m) {
     var entries = budgets && budgets[cat];
     if (!entries) return 0;
@@ -1154,7 +1443,24 @@
     var el = $("insightsList");
     if (!el) return;
     $("insightsTitle").textContent = "Insights · " + MONTHS[viewMonth] + " " + viewYear;
-    var items = computeInsights(state.txs.filter(function (t) { return !t.vacation; }), state.budgets, state.categories, viewYear, viewMonth, new Date());
+    // Rollover categories: hand Insights the effective budget for the
+    // viewed month so pace/over lines match the budgets list.
+    var budgetsForInsights = state.budgets;
+    if (state.rolloverCats && Object.keys(state.rolloverCats).length) {
+      budgetsForInsights = {};
+      Object.keys(state.budgets).forEach(function (c) {
+        budgetsForInsights[c] = Object.assign({}, state.budgets[c]);
+      });
+      Object.keys(state.rolloverCats).forEach(function (c) {
+        if (!state.rolloverCats[c]) return;
+        var eff = effectiveBudget(c, viewYear, viewMonth);
+        if (eff.base > 0) {
+          budgetsForInsights[c] = budgetsForInsights[c] || {};
+          budgetsForInsights[c][monthKey(viewYear, viewMonth)] = eff.effective;
+        }
+      });
+    }
+    var items = computeInsights(state.txs.filter(function (t) { return !t.vacation; }), budgetsForInsights, state.categories, viewYear, viewMonth, new Date());
     if (!items.length) {
       el.innerHTML = '<p class="empty">No insights yet — add transactions to see them.</p>';
       return;
@@ -1379,6 +1685,36 @@
     syncRecNewCat();
     fillCardSelects();
     renderBucketSettings();
+    renderRulesSettings();
+  }
+  function renderRulesSettings() {
+    var sel = $("ruleCategory");
+    if (sel) {
+      var cur = sel.value;
+      sel.innerHTML = state.categories.map(function (c) {
+        return '<option value="' + esc(c) + '">' + esc(c) + "</option>";
+      }).join("");
+      if (state.categories.indexOf(cur) !== -1) sel.value = cur;
+    }
+    var list = $("rulesList");
+    if (!list) return;
+    var rules = (state.rules || []).slice().sort(function (a, b) {
+      return String(a.match).localeCompare(String(b.match));
+    });
+    list.innerHTML = rules.length ? rules.map(function (r) {
+      return '<div class="pool-row"><span>“' + esc(r.match) + '” → ' + esc(r.category) + '</span>' +
+        '<button class="tx-del" data-rule="' + r.id + '" aria-label="Delete rule">×</button></div>';
+    }).join("") : '<p class="empty">No rules yet — change a category in the import preview and one is learned here.</p>';
+    list.querySelectorAll("[data-rule]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        tombstone("rules", btn.getAttribute("data-rule"));
+        state.rules = (state.rules || []).filter(function (r) {
+          return String(r.id) !== btn.getAttribute("data-rule");
+        });
+        markDirty();
+        save(); renderRulesSettings();
+      });
+    });
   }
   function syncRecNewCat() {
     $("recNewCategory").style.display = $("recCategory").value === "__new__" ? "" : "none";
@@ -1389,25 +1725,29 @@
     var vac = viewMode === "vacation";
     var cf = viewMode === "cashflow";
     var pay = viewMode === "paychecks";
+    var nw = viewMode === "networth";
     // Show the right sections for the mode.
     tripCard.style.display = vac ? "" : "none";
     cashflowCard.style.display = cf ? "" : "none";
     paychecksCard.style.display = pay ? "" : "none";
-    insightsCard.style.display = (vac || cf || pay) ? "none" : "";
-    splitCard.style.display = (vac || cf || pay) ? "none" : "";
-    recurringCard.style.display = (vac || cf || pay) ? "none" : "";
-    budgetsCard.style.display = (vac || cf || pay) ? "none" : "";
-    chartCard.style.display = (vac || cf || pay) ? "none" : "";
-    importCard.style.display = (cf || pay) ? "none" : "";
-    txCard.style.display = (cf || pay) ? "none" : "";
-    addForm.style.display = (cf || pay) ? "none" : "";
-    monthNav.style.display = (vac || pay) ? "none" : "";
-    $("monthPill").style.display = (vac || pay) ? "none" : "";
+    $("netWorthCard").style.display = nw ? "" : "none";
+    insightsCard.style.display = (vac || cf || pay || nw) ? "none" : "";
+    splitCard.style.display = (vac || cf || pay || nw) ? "none" : "";
+    if (vac || cf || pay || nw) $("billsCard").style.display = "none";
+    recurringCard.style.display = (vac || cf || pay || nw) ? "none" : "";
+    budgetsCard.style.display = (vac || cf || pay || nw) ? "none" : "";
+    chartCard.style.display = (vac || cf || pay || nw) ? "none" : "";
+    importCard.style.display = (cf || pay || nw) ? "none" : "";
+    txCard.style.display = (cf || pay || nw) ? "none" : "";
+    addForm.style.display = (cf || pay || nw) ? "none" : "";
+    monthNav.style.display = (vac || pay || nw) ? "none" : "";
+    $("monthPill").style.display = (vac || pay || nw) ? "none" : "";
     $("pillMonthLabel").textContent = MONTHS[viewMonth] + " " + viewYear;
     $("viewMonthly").className = viewMode === "monthly" ? "active-view" : "";
     $("viewVacation").className = vac ? "active-view" : "";
     $("viewCashflow").className = cf ? "active-view" : "";
     $("viewPaychecks").className = pay ? "active-view" : "";
+    $("viewNetWorth").className = nw ? "active-view" : "";
     $("addTx").textContent = vac ? "Add to trip" : "Add transaction";
     if (vac) {
       renderVacationHeader();
@@ -1429,6 +1769,11 @@
     if (pay) {
       renderPaychecksHeader();
       renderPaychecks();
+      return;
+    }
+    if (nw) {
+      renderNetWorthHeader();
+      renderNetWorth();
       return;
     }
     var b = balance();
@@ -1479,19 +1824,37 @@
     } else {
       var n = 0;
       var rowHtml = function (c) {
-        var bud = budgetFor(c, viewYear, viewMonth), spent = spentByCat[c] || 0;
+        var eff = effectiveBudget(c, viewYear, viewMonth);
+        var bud = eff.effective, spent = spentByCat[c] || 0;
         var pct = bud > 0 ? Math.min(100, Math.round(spent / bud * 100)) : 0;
         var cls = bud > 0 && spent > bud ? "over" : pct >= 80 ? "warn" : "";
-        var right = bud > 0
-          ? money(spent) + " of " + money(bud) + (spent > bud ? " · over by " + money(spent - bud) : "")
+        var rollNote = eff.carry !== 0
+          ? " (incl. " + (eff.carry > 0 ? "+" : "−") + money(Math.abs(eff.carry)).slice(0) + " rollover)"
+          : "";
+        var right = eff.base > 0
+          ? money(spent) + " of " + money(bud) + rollNote + (spent > bud ? " · over by " + money(spent - bud) : "")
           : money(spent) + " spent · no budget set";
+        var rollOn = !!(state.rolloverCats && state.rolloverCats[c]);
         // Bars render at 0 width and grow to data-w on the next frame
         // (see animateBars) — the CSS transition does the tweening.
-        return '<div class="budget-item"><div class="budget-head"><span class="cat">' + esc(c) + '</span>' +
+        return '<div class="budget-item"><div class="budget-head"><span class="cat">' + esc(c) +
+          ' <button class="roll-toggle' + (rollOn ? " on" : "") + '" data-roll="' + esc(c) +
+          '" title="Rollover ' + (rollOn ? "on — leftover carries to next month" : "off — tap to carry leftover to next month") +
+          '" aria-label="Toggle rollover for ' + esc(c) + '">↻</button></span>' +
           '<span class="nums' + (spent > bud && bud > 0 ? " over" : "") + '">' + esc(right) + '</span></div>' +
           '<div class="bar-track"><div class="bar-fill ' + cls + '" data-w="' + pct + '" style="width:0%;transition-delay:' + Math.min(n++ * 40, 400) + 'ms"></div></div></div>';
       };
       budgetList.innerHTML = cats.map(rowHtml).join("");
+      budgetList.querySelectorAll("[data-roll]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var c = btn.getAttribute("data-roll");
+          state.rolloverCats = state.rolloverCats || {};
+          if (state.rolloverCats[c]) delete state.rolloverCats[c];
+          else state.rolloverCats[c] = true;
+          markDirty();
+          save(); render();
+        });
+      });
     }
 
     // chart: last 6 months including viewed month
@@ -1523,6 +1886,7 @@
     renderTxList(applyCatTab(cardList), false, monthList.length ? "No transactions on this card this month." : null);
     renderRecurring();
     renderInsights();
+    renderBills();
     animateBars();
   }
 
@@ -1887,6 +2251,7 @@
     var body = $("cashflowBody");
     if (!rows.length) {
       body.innerHTML = '<p class="empty">No spending in ' + MONTHS[viewMonth] + ' yet.</p>';
+      $("sankeyBody").innerHTML = "";
       return;
     }
     // Doughnut: one SVG circle per category. Circumference of r=80 is
@@ -1913,6 +2278,83 @@
       '<text x="100" y="96" text-anchor="middle" class="donut-center-amt">$' + Math.round(total).toLocaleString() + '</text>' +
       '<text x="100" y="118" text-anchor="middle" class="donut-center-lab">spent in ' + MONTHS[viewMonth] + '</text></svg>' +
       '<div class="donut-legend">' + legend + '</div></div>';
+    renderSankey(rows, monthTotals(viewYear, viewMonth).income);
+  }
+  // Sankey layout in unit space (fractions of total flow), pure so it
+  // can be Node-tested. Left: Income (+ "From savings" when spending
+  // beat income). Right: each category (+ Saved when income won).
+  function sankeyLayout(income, outflows) {
+    var spent = outflows.reduce(function (s, r) { return s + r.amt; }, 0);
+    var total = Math.max(income, spent);
+    if (total <= 0) return null;
+    var left = [{ name: "Income", amt: income }];
+    if (spent > income) left.push({ name: "From savings", amt: spent - income });
+    var right = outflows.map(function (r) { return { name: r.cat, amt: r.amt }; });
+    if (income > spent) right.push({ name: "Saved", amt: income - spent });
+    function place(nodes) {
+      var y = 0;
+      nodes.forEach(function (n) { n.y = y; n.h = n.amt / total; y += n.h; });
+    }
+    place(left); place(right);
+    // Ribbons: walk both stacks in order, splitting at boundaries.
+    var ribbons = [], li = 0, ri = 0, lUsed = 0, rUsed = 0;
+    while (li < left.length && ri < right.length) {
+      var lRemain = left[li].h - lUsed, rRemain = right[ri].h - rUsed;
+      var h = Math.min(lRemain, rRemain);
+      if (h > 0.0001) {
+        ribbons.push({
+          from: left[li].name, to: right[ri].name,
+          y0: left[li].y + lUsed, y1: right[ri].y + rUsed, h: h
+        });
+      }
+      lUsed += h; rUsed += h;
+      if (lUsed >= left[li].h - 0.0001) { li++; lUsed = 0; }
+      if (rUsed >= right[ri].h - 0.0001) { ri++; rUsed = 0; }
+    }
+    return { total: total, left: left, right: right, ribbons: ribbons };
+  }
+  function renderSankey(rows, income) {
+    var layout = sankeyLayout(income, rows);
+    var el = $("sankeyBody");
+    if (!layout || income <= 0) { el.innerHTML = ""; return; }
+    var H = Math.max(240, layout.right.length * 42);
+    var top = 8, usable = H - top * 2;
+    var lx = 92, rx = 248, w = 12;
+    function Y(frac) { return top + frac * usable; }
+    function nodeColor(name, i) {
+      if (name === "Income") return "var(--green)";
+      if (name === "Saved") return "var(--green)";
+      if (name === "From savings") return "var(--red)";
+      return catColor(name, i);
+    }
+    var ribbons = layout.ribbons.map(function (r, i) {
+      var y0 = Y(r.y0), y1 = Y(r.y1), h = Math.max(1, r.h * usable);
+      var mx = (lx + w + rx) / 2;
+      return '<path d="M' + (lx + w) + " " + y0.toFixed(1) +
+        " C" + mx + " " + y0.toFixed(1) + "," + mx + " " + y1.toFixed(1) + "," + rx + " " + y1.toFixed(1) +
+        " L" + rx + " " + (y1 + h).toFixed(1) +
+        " C" + mx + " " + (y1 + h).toFixed(1) + "," + mx + " " + (y0 + h).toFixed(1) + "," + (lx + w) + " " + (y0 + h).toFixed(1) +
+        ' Z" fill="' + nodeColor(r.to, i) + '" opacity="0.35"/>';
+    }).join("");
+    var leftNodes = layout.left.map(function (n, i) {
+      var y = Y(n.y), h = Math.max(2, n.h * usable);
+      return '<rect x="' + lx + '" y="' + y.toFixed(1) + '" width="' + w + '" height="' + h.toFixed(1) +
+        '" fill="' + nodeColor(n.name, i) + '" rx="3"/>' +
+        '<text x="' + (lx - 8) + '" y="' + (y + h / 2 - 7).toFixed(1) + '" text-anchor="end" class="sankey-lab">' +
+        esc(n.name) + "</text>" +
+        '<text x="' + (lx - 8) + '" y="' + (y + h / 2 + 8).toFixed(1) + '" text-anchor="end" class="sankey-lab">' +
+        money(n.amt) + "</text>";
+    }).join("");
+    var rightNodes = layout.right.map(function (n, i) {
+      var y = Y(n.y), h = Math.max(2, n.h * usable);
+      return '<rect x="' + rx + '" y="' + y.toFixed(1) + '" width="' + w + '" height="' + h.toFixed(1) +
+        '" fill="' + nodeColor(n.name, i) + '" rx="3"/>' +
+        '<text x="' + (rx + w + 8) + '" y="' + (y + h / 2).toFixed(1) + '" class="sankey-lab">' +
+        esc(n.name) + " " + money(n.amt) + "</text>";
+    }).join("");
+    el.innerHTML = '<h3 style="margin:16px 0 4px">Where the money went</h3>' +
+      '<svg viewBox="0 0 400 ' + H + '" style="width:100%;height:auto" role="img" aria-label="Income flow diagram">' +
+      ribbons + leftNodes + rightNodes + "</svg>";
   }
   function renderTrip() {
     var trip = selectedTrip();
@@ -1989,10 +2431,11 @@
   $("viewMonthly").addEventListener("click", function () { setViewMode("monthly"); });
   $("viewVacation").addEventListener("click", function () { setViewMode("vacation"); });
   $("viewCashflow").addEventListener("click", function () { setViewMode("cashflow"); });
+  $("viewNetWorth").addEventListener("click", function () { setViewMode("networth"); });
   // Floating + button: jump to the add-transaction form (the form lives
   // in Monthly/Vacation mode, so switch there first if needed).
   $("fabAdd").addEventListener("click", function () {
-    if (viewMode === "cashflow" || viewMode === "paychecks") setViewMode("monthly");
+    if (viewMode === "cashflow" || viewMode === "paychecks" || viewMode === "networth") setViewMode("monthly");
     addForm.scrollIntoView({ behavior: "smooth", block: "center" });
     setTimeout(function () { $("amount").focus({ preventScroll: true }); }, 450);
   });
@@ -2015,6 +2458,54 @@
     poolAmountEl.value = "";
     markDirty();
     save(); render();
+  });
+  $("addAccount").addEventListener("click", function () {
+    var name = $("acctName").value.trim();
+    if (!name) { $("acctName").focus(); return; }
+    state.accounts = state.accounts || [];
+    state.accounts.push({
+      id: Date.now(), name: name, kind: $("acctKind").value,
+      balance: Math.abs(parseFloat($("acctBalance").value) || 0),
+      updatedAt: Date.now()
+    });
+    $("acctName").value = ""; $("acctBalance").value = "";
+    snapshotNetWorth();
+    markDirty();
+    save(); render();
+  });
+  $("addRule").addEventListener("click", function () {
+    var match = $("ruleMatch").value.trim();
+    if (match.length < 2) { $("ruleMatch").focus(); return; }
+    state.rules = state.rules || [];
+    var existing = null;
+    state.rules.forEach(function (r) {
+      if (String(r.match).toLowerCase() === match.toLowerCase()) existing = r;
+    });
+    if (existing) {
+      existing.category = $("ruleCategory").value;
+      existing.updatedAt = Date.now();
+    } else {
+      state.rules.push({ id: Date.now(), match: match, category: $("ruleCategory").value, updatedAt: Date.now() });
+    }
+    $("ruleMatch").value = "";
+    markDirty();
+    save(); renderRulesSettings();
+  });
+  $("applyRules").addEventListener("click", function () {
+    var changed = 0;
+    state.txs.forEach(function (t) {
+      if (t.type !== "expense") return;
+      var cat = ruleCategory(t.note || "");
+      if (cat && cat !== t.category) {
+        t.category = cat;
+        t.updatedAt = Date.now();
+        changed++;
+      }
+    });
+    if (changed) { markDirty(); save(); render(); }
+    $("rulesHint").textContent = changed
+      ? "Recategorized " + changed + " existing transaction" + (changed === 1 ? "" : "s") + "."
+      : "No existing transactions matched the rules.";
   });
   $("deleteTrip").addEventListener("click", function () {
     var trip = selectedTrip();
@@ -2188,7 +2679,7 @@
   // horizontally scrolling category tabs.
   var swipeStart = null;
   document.addEventListener("touchstart", function (e) {
-    if (e.touches.length !== 1 || viewMode === "vacation" || viewMode === "paychecks") { swipeStart = null; return; }
+    if (e.touches.length !== 1 || viewMode === "vacation" || viewMode === "paychecks" || viewMode === "networth") { swipeStart = null; return; }
     if (e.target.closest && e.target.closest("input, select, textarea, button, a, label, #txCatTabs, .month-pill, .tab-bar")) { swipeStart = null; return; }
     swipeStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
   }, { passive: true });
@@ -2224,6 +2715,11 @@
         if (!state.trips.length) normalizeTrips(state);
         state.trips.forEach(function (t) { t.pool = withoutDead(t.pool, "pool"); });
         normalizeTrips(state);
+        state.rules = withoutDead(Array.isArray(d.rules) ? d.rules : [], "rules");
+        state.billIgnores = Array.isArray(d.billIgnores) ? d.billIgnores : [];
+        state.accounts = withoutDead(Array.isArray(d.accounts) ? d.accounts : [], "accounts");
+        state.netWorthHistory = Array.isArray(d.netWorthHistory) ? d.netWorthHistory : [];
+        state.rolloverCats = (d.rolloverCats && typeof d.rolloverCats === "object") ? d.rolloverCats : {};
         state.sync.dirty = true;
         save(); renderCategories(); render();
         alert("Imported " + state.txs.length + " transactions.");
@@ -2251,7 +2747,7 @@
     normalizeTrips(state);
     // vacation: legacy mirror of the first trip, for an older cached
     // version of the app syncing against the same data.
-    return { txs: state.txs, categories: state.categories, budgets: state.budgets, recurring: state.recurring, paychecks: state.paychecks || [], taxRate: state.taxRate || 0, catBuckets: state.catBuckets || {}, splitTargets: normalizeSplitTargets(state.splitTargets), deleted: normalizeDeleted(state.deleted), trips: state.trips, vacation: { name: state.trips[0].name, budget: state.trips[0].budget, pool: state.trips[0].pool } };
+    return { txs: state.txs, categories: state.categories, budgets: state.budgets, recurring: state.recurring, paychecks: state.paychecks || [], taxRate: state.taxRate || 0, catBuckets: state.catBuckets || {}, splitTargets: normalizeSplitTargets(state.splitTargets), deleted: normalizeDeleted(state.deleted), trips: state.trips, vacation: { name: state.trips[0].name, budget: state.trips[0].budget, pool: state.trips[0].pool }, rules: state.rules || [], billIgnores: state.billIgnores || [], accounts: state.accounts || [], netWorthHistory: state.netWorthHistory || [], rolloverCats: state.rolloverCats || {} };
   }
   // ---- end-to-end encryption for sync (2026-11-17) ----
   // With a passphrase set, the sync payload is encrypted on this device
@@ -2386,7 +2882,9 @@
         recurring: ((state.deleted && state.deleted.recurring) || []).concat((remote.data.deleted && remote.data.deleted.recurring) || []),
         pool: ((state.deleted && state.deleted.pool) || []).concat((remote.data.deleted && remote.data.deleted.pool) || []),
         paychecks: ((state.deleted && state.deleted.paychecks) || []).concat((remote.data.deleted && remote.data.deleted.paychecks) || []),
-        trips: ((state.deleted && state.deleted.trips) || []).concat((remote.data.deleted && remote.data.deleted.trips) || [])
+        trips: ((state.deleted && state.deleted.trips) || []).concat((remote.data.deleted && remote.data.deleted.trips) || []),
+        rules: ((state.deleted && state.deleted.rules) || []).concat((remote.data.deleted && remote.data.deleted.rules) || []),
+        accounts: ((state.deleted && state.deleted.accounts) || []).concat((remote.data.deleted && remote.data.deleted.accounts) || [])
       });
       var mine = state.txs.length, theirs = remote.data.txs.length;
       // Per-transaction last-write-wins: the copy with the newer
@@ -2407,6 +2905,30 @@
       var payById = {};
       (state.paychecks || []).concat(remote.data.paychecks || []).forEach(function (p) { if (p && p.id) payById[p.id] = p; });
       state.paychecks = withoutDead(Object.keys(payById).map(function (k) { return payById[k]; }), "paychecks");
+      // Rules merge by id, newer stamp wins; hidden bills union.
+      var ruleById = {};
+      (remote.data.rules || []).forEach(function (r) { if (r && r.id) ruleById[String(r.id)] = r; });
+      (state.rules || []).forEach(function (r) {
+        var rr = ruleById[String(r.id)];
+        if (!rr || (r.updatedAt || 0) >= (rr.updatedAt || 0)) ruleById[String(r.id)] = r;
+      });
+      state.rules = withoutDead(Object.keys(ruleById).map(function (k) { return ruleById[k]; }), "rules");
+      state.billIgnores = Array.from(new Set((state.billIgnores || []).concat(remote.data.billIgnores || [])));
+      // Accounts merge by id, newer stamp wins; history by month.
+      var acctById = {};
+      (remote.data.accounts || []).forEach(function (a) { if (a && a.id) acctById[String(a.id)] = a; });
+      (state.accounts || []).forEach(function (a) {
+        var ra = acctById[String(a.id)];
+        if (!ra || (a.updatedAt || 0) >= (ra.updatedAt || 0)) acctById[String(a.id)] = a;
+      });
+      state.accounts = withoutDead(Object.keys(acctById).map(function (k) { return acctById[k]; }), "accounts");
+      var histByMonth = {};
+      (remote.data.netWorthHistory || []).forEach(function (h) { if (h && h.month) histByMonth[h.month] = h; });
+      (state.netWorthHistory || []).forEach(function (h) {
+        var rh = histByMonth[h.month];
+        if (!rh || (h.updatedAt || 0) >= (rh.updatedAt || 0)) histByMonth[h.month] = h;
+      });
+      state.netWorthHistory = Object.keys(histByMonth).sort().map(function (k) { return histByMonth[k]; });
       // Trips merge by id: name/budget follow the newer updatedAt stamp
       // (ties keep this device's), pool money always unions by id minus
       // tombstones — adding to the pool on two devices keeps both.
@@ -2462,6 +2984,7 @@
         // Category buckets + split targets adopt the newer copy too
         // (older remotes have neither field — keep the local ones).
         if (remote.data.catBuckets) state.catBuckets = remote.data.catBuckets;
+        if (remote.data.rolloverCats) state.rolloverCats = remote.data.rolloverCats;
         if (remote.data.splitTargets) state.splitTargets = normalizeSplitTargets(remote.data.splitTargets);
         // Legacy single-trip name/budget adopt the newer copy into the
         // first trip (only when the remote predates multiple trips;
@@ -2477,6 +3000,7 @@
           state.budgets[cat] = Object.assign({}, remote.data.budgets[cat], state.budgets[cat] || {});
         });
         state.catBuckets = Object.assign({}, remote.data.catBuckets || {}, state.catBuckets || {});
+        state.rolloverCats = Object.assign({}, remote.data.rolloverCats || {}, state.rolloverCats || {});
       }
       // Normalize categories after the merge: drops retired categories
       // (Transport) a stale device may have sent back, and adds any
@@ -2516,7 +3040,50 @@
   ];
   var SKIP_LINE = /^(date|description|amount|transactions?|activity|statement|balance|total|payment due|minimum payment|previous balance|new balance|payments? and credits?|thank you|autopay|auto pay|ending balance|beginning balance)\b/i;
 
+  // Merchant key for rules + recurring detection: the recognizable part
+  // of a statement description, minus trailing store numbers, phone
+  // fragments, and state codes. "UBER EATS 8005928996 CA" -> "UBER EATS";
+  // "STARBUCKS SEATTLE WA" -> "STARBUCKS SEATTLE".
+  var US_STATES = { AL:1, AK:1, AZ:1, AR:1, CA:1, CO:1, CT:1, DE:1, FL:1, GA:1, HI:1, ID:1, IL:1, IN:1, IA:1, KS:1, KY:1, LA:1, ME:1, MD:1, MA:1, MI:1, MN:1, MS:1, MO:1, MT:1, NE:1, NV:1, NH:1, NJ:1, NM:1, NY:1, NC:1, ND:1, OH:1, OK:1, OR:1, PA:1, RI:1, SC:1, SD:1, TN:1, TX:1, UT:1, VT:1, VA:1, WA:1, WV:1, WI:1, WY:1, DC:1 };
+  function merchantKey(desc) {
+    var words = String(desc || "").toUpperCase().replace(/[#*]/g, " ").split(/\s+/).filter(Boolean);
+    while (words.length > 1) {
+      var w = words[words.length - 1];
+      if (/^\d+$/.test(w) || US_STATES[w]) words.pop();
+      else break;
+    }
+    return words.slice(0, 2).join(" ");
+  }
+  // Categorization rules (Monarch-style, 2026-12-14): "description
+  // contains X -> category Y", learned from import-preview corrections
+  // or added in Settings. Longest match wins, so "UBER EATS" beats
+  // "UBER". Rules run before the built-in keyword guesses.
+  function ruleCategory(desc) {
+    var d = String(desc || "").toLowerCase();
+    var best = null;
+    (state.rules || []).forEach(function (r) {
+      if (r.match && d.indexOf(String(r.match).toLowerCase()) !== -1 &&
+          state.categories.indexOf(r.category) !== -1 &&
+          (!best || String(r.match).length > String(best.match).length)) best = r;
+    });
+    return best ? best.category : null;
+  }
+  function learnRule(desc, category) {
+    var key = merchantKey(desc);
+    if (key.length < 3 || !category) return;
+    state.rules = state.rules || [];
+    for (var i = 0; i < state.rules.length; i++) {
+      if (String(state.rules[i].match).toUpperCase() === key) {
+        state.rules[i].category = category;
+        state.rules[i].updatedAt = Date.now();
+        return;
+      }
+    }
+    state.rules.push({ id: Date.now(), match: key, category: category, updatedAt: Date.now() });
+  }
   function guessCategory(desc) {
+    var ruled = ruleCategory(desc);
+    if (ruled) return ruled;
     var d = desc.toLowerCase();
     for (var i = 0; i < CAT_KEYWORDS.length; i++) {
       for (var j = 0; j < CAT_KEYWORDS[i][1].length; j++) {
@@ -2817,7 +3384,26 @@
       cb.addEventListener("change", function () { parsedRows[parseInt(cb.getAttribute("data-i"), 10)].checked = cb.checked; });
     });
     previewList.querySelectorAll("select[data-cat]").forEach(function (sel) {
-      sel.addEventListener("change", function () { parsedRows[parseInt(sel.getAttribute("data-cat"), 10)].category = sel.value; });
+      sel.addEventListener("change", function () {
+        var row = parsedRows[parseInt(sel.getAttribute("data-cat"), 10)];
+        row.category = sel.value;
+        // Teach a rule from the correction, and apply it to sibling
+        // rows from the same merchant in this preview.
+        if (row.type === "expense") {
+          learnRule(row.desc, sel.value);
+          var key = merchantKey(row.desc);
+          parsedRows.forEach(function (r, i) {
+            if (r !== row && r.type === "expense" && merchantKey(r.desc) === key) {
+              r.category = sel.value;
+              var s2 = previewList.querySelector('select[data-cat="' + i + '"]');
+              if (s2) s2.value = sel.value;
+            }
+          });
+          markDirty();
+          save();
+          renderRulesSettings();
+        }
+      });
     });
     previewActions.style.display = "flex";
   }
