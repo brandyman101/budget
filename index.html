@@ -547,9 +547,30 @@
     </div>
     <div class="form-row">
       <div>
+        <label for="recFreq">How often</label>
+        <select id="recFreq">
+          <option value="monthly">Monthly</option>
+          <option value="weekly">Weekly</option>
+        </select>
+      </div>
+      <div id="recDayWrap">
         <label for="recDay">Day of month</label>
         <input type="number" id="recDay" inputmode="numeric" min="1" max="31" step="1" placeholder="1">
       </div>
+      <div id="recWeekdayWrap" style="display:none">
+        <label for="recWeekday">Day of week</label>
+        <select id="recWeekday">
+          <option value="0">Sunday</option>
+          <option value="1">Monday</option>
+          <option value="2">Tuesday</option>
+          <option value="3">Wednesday</option>
+          <option value="4">Thursday</option>
+          <option value="5" selected>Friday</option>
+          <option value="6">Saturday</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-row">
       <div>
         <label for="recNote">Description</label>
         <input type="text" id="recNote" placeholder="e.g. Rent">
@@ -1044,6 +1065,30 @@
     var daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
     var changed = false;
     (state.recurring || []).forEach(function (item) {
+      if (item.freq === "weekly") {
+        if (item.lastMonth === mk) return;
+        var wd = Math.min(Math.max(item.weekday != null ? item.weekday : 5, 0), 6);
+        for (var dnum = 1; dnum <= daysInMonth; dnum++) {
+          var dt = new Date(now.getFullYear(), now.getMonth(), dnum);
+          if (dt.getDay() !== wd) continue;
+          var wid = "rec-" + item.id + "-" + mk + "-" + String(dnum).padStart(2, "0");
+          if (!state.txs.some(function (t) { return String(t.id) === wid; })) {
+            state.txs.push({
+              id: wid,
+              type: item.type,
+              amount: item.amount,
+              category: item.type === "income" ? "Income" : item.category,
+              date: mk + "-" + String(dnum).padStart(2, "0"),
+              note: item.note || "",
+              recurringId: item.id,
+              updatedAt: Date.now()
+            });
+          }
+        }
+        item.lastMonth = mk;
+        changed = true;
+        return;
+      }
       if (item.lastMonth === mk) return;
       var day = Math.min(Math.max(item.day || 1, 1), daysInMonth);
       var id = "rec-" + item.id + "-" + mk;
@@ -1199,6 +1244,20 @@
     });
     (state.recurring || []).forEach(function (r) {
       if (r.type !== "expense") return;
+      if (r.freq === "weekly") {
+        var wd = Math.min(Math.max(r.weekday != null ? r.weekday : 5, 0), 6);
+        var nd = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+        while (nd.getDay() !== wd) nd.setDate(nd.getDate() + 1);
+        bills.push({
+          key: "manual-" + r.id,
+          name: r.note || r.category,
+          amount: r.amount,
+          cadence: "Weekly",
+          nextDate: nd.getFullYear() + "-" + String(nd.getMonth() + 1).padStart(2, "0") + "-" + String(nd.getDate()).padStart(2, "0"),
+          detected: false
+        });
+        return;
+      }
       var day = Math.min(Math.max(r.day || 1, 1), 31);
       var d = new Date(today.getFullYear(), today.getMonth(), Math.min(day, new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate()));
       if (d < today) d = new Date(today.getFullYear(), today.getMonth() + 1, Math.min(day, new Date(today.getFullYear(), today.getMonth() + 2, 0).getDate()));
@@ -2667,6 +2726,12 @@
     $("recBtnExpense").className = t === "expense" ? "active-expense" : "";
     $("recBtnIncome").className = t === "income" ? "active-income" : "";
   }
+  function syncRecFreq() {
+    var weekly = $("recFreq").value === "weekly";
+    $("recDayWrap").style.display = weekly ? "none" : "";
+    $("recWeekdayWrap").style.display = weekly ? "" : "none";
+  }
+  $("recFreq").addEventListener("change", syncRecFreq);
   $("recBtnExpense").addEventListener("click", function () { setRecType("expense"); });
   $("recBtnIncome").addEventListener("click", function () { setRecType("income"); });
 
@@ -2674,8 +2739,11 @@
   function startRecEdit(item) {
     editingRecId = item.id;
     setRecType(item.type);
+    $("recFreq").value = item.freq === "weekly" ? "weekly" : "monthly";
+    syncRecFreq();
     $("recAmount").value = item.amount;
     $("recDay").value = item.day;
+    if (item.weekday != null) $("recWeekday").value = String(item.weekday);
     $("recNote").value = item.note || "";
     if (item.type !== "income" && state.categories.indexOf(item.category) !== -1) {
       $("recCategory").value = item.category;
@@ -2708,7 +2776,9 @@
     el.innerHTML = items.map(function (item) {
       var sign = item.type === "income" ? "+" : "−";
       return '<div class="tx"><div class="tx-main"><span class="tx-cat">' + esc(item.type === "income" ? "Income" : item.category) + '</span>' +
-        '<span class="tx-note">' + esc(item.note || "") + ' · day ' + item.day + ' · monthly</span></div>' +
+        '<span class="tx-note">' + esc(item.note || "") + (item.freq === "weekly"
+          ? ' · ' + ["Sundays","Mondays","Tuesdays","Wednesdays","Thursdays","Fridays","Saturdays"][item.weekday != null ? item.weekday : 5] + ' · weekly'
+          : ' · day ' + item.day + ' · monthly') + '</span></div>' +
         '<div class="tx-right"><span class="tx-amt ' + (item.type === "income" ? "inc" : "exp") + '">' + sign + money(item.amount) + '</span>' +
         '<button class="tx-del" data-edit-rec="' + item.id + '" aria-label="Edit">✏️</button>' +
         '<button class="tx-del" data-id="' + item.id + '" aria-label="Delete">×</button></div></div>';
@@ -2744,8 +2814,10 @@
   $("addRecurring").addEventListener("click", function () {
     var amt = parseFloat($("recAmount").value);
     if (!amt || amt <= 0) { $("recAmount").focus(); return; }
+    var freq = $("recFreq").value === "weekly" ? "weekly" : "monthly";
+    var weekday = parseInt($("recWeekday").value, 10);
     var day = parseInt($("recDay").value, 10);
-    if (!day || day < 1 || day > 31) { $("recDay").focus(); return; }
+    if (freq === "monthly" && (!day || day < 1 || day > 31)) { $("recDay").focus(); return; }
     var note = $("recNote").value.trim();
     if (!note) { $("recNote").focus(); return; }
     var cat;
@@ -2761,7 +2833,7 @@
       state.recurring.forEach(function (r) { if (String(r.id) === String(editingRecId)) item = r; });
       if (item) {
         var moved = 0;
-        if (item.day !== day) {
+        if (freq === "monthly" && item.freq !== "weekly" && item.day !== day) {
           // Move past generated transactions to the new day (clamped
           // to each month's length); future months generate on it.
           state.txs.forEach(function (t) {
@@ -2776,7 +2848,10 @@
         item.amount = Math.round(amt * 100) / 100;
         item.category = cat;
         item.note = note;
-        item.day = day;
+        item.freq = freq;
+        item.weekday = weekday;
+        if (freq === "monthly") item.day = day;
+        item.lastMonth = null; // regenerate this month under the new schedule
         $("recurringStatus").textContent = "Saved." + (moved
           ? " Moved " + moved + " past transaction" + (moved === 1 ? "" : "s") + " to day " + day + "."
           : "");
@@ -2789,7 +2864,9 @@
         amount: Math.round(amt * 100) / 100,
         category: cat,
         note: note,
-        day: day,
+        freq: freq,
+        weekday: weekday,
+        day: freq === "monthly" ? day : 1,
         lastMonth: null
       });
       $("recAmount").value = ""; $("recDay").value = ""; $("recNote").value = ""; $("recNewCategory").value = "";
