@@ -577,6 +577,7 @@
     <label class="import-drop" for="importCsv">🧾 Tap to choose CSV files
       <input type="file" id="importCsv" accept=".csv,text/csv" multiple style="display:none">
     </label>
+    <button class="import-drop" id="fetchBank" style="display:none;width:100%">🏦 Fetch bank transactions</button>
     <div class="import-status" id="importStatus"></div>
     <div id="previewList"></div>
     <div class="preview-actions" id="previewActions" style="display:none">
@@ -680,6 +681,24 @@
         </div>
         <p class="sync-status" id="syncStatus">Sync is off. Set a Worker URL and secret to sync between devices.</p>
         <p class="hint">Sync sends your data to your own Worker with the secret in an Authorization header. Without the secret the Worker refuses the request.</p>
+      </div>
+      <div style="margin-top:16px">
+        <label>Bank sync (SimpleFIN)</label>
+        <div id="simplefinConnect">
+          <label for="simplefinToken">Setup token</label>
+          <input type="password" id="simplefinToken" placeholder="Paste the setup token from SimpleFIN Bridge" autocomplete="off">
+          <div class="settings-row">
+            <button class="btn-secondary" id="connectSimplefin">Connect banks</button>
+          </div>
+        </div>
+        <div id="simplefinConnected" style="display:none">
+          <div class="settings-row">
+            <button class="btn-secondary" id="fetchBankSettings">Fetch bank transactions</button>
+            <button class="btn-secondary" id="disconnectSimplefin">Disconnect</button>
+          </div>
+        </div>
+        <p class="sync-status" id="simplefinStatus">Not connected. Sign up at bridge.simplefin.org, connect your banks there, create a setup token for this app, and paste it here.</p>
+        <p class="hint">Read-only: SimpleFIN can see balances and transactions, never move money. The access credential stays on this device only — connect each device with its own setup token. Fetched transactions land in the import preview for your review, and balances update the Worth tab.</p>
       </div>
     </details>
   </div>
@@ -1260,6 +1279,14 @@
     });
     $("accountsList").querySelectorAll("[data-del-acct]").forEach(function (btn) {
       btn.addEventListener("click", function () {
+        var gone = null;
+        (state.accounts || []).forEach(function (a) {
+          if (String(a.id) === btn.getAttribute("data-del-acct")) gone = a;
+        });
+        if (gone && gone.simplefinId) {
+          state.sync.simplefinWorthIgnore = state.sync.simplefinWorthIgnore || [];
+          state.sync.simplefinWorthIgnore.push(gone.simplefinId);
+        }
         tombstone("accounts", btn.getAttribute("data-del-acct"));
         state.accounts = (state.accounts || []).filter(function (a) {
           return String(a.id) !== btn.getAttribute("data-del-acct");
@@ -2459,6 +2486,46 @@
     markDirty();
     save(); render();
   });
+  $("connectSimplefin").addEventListener("click", function () {
+    var token = $("simplefinToken").value.trim();
+    if (!token) { $("simplefinToken").focus(); return; }
+    var claimUrl;
+    try { claimUrl = atob(token); } catch (e) {
+      setSimplefinStatus("That doesn't look like a setup token — copy it exactly from SimpleFIN Bridge.");
+      return;
+    }
+    if (!/^https:\/\//.test(claimUrl)) {
+      setSimplefinStatus("That token didn't decode to a secure claim URL — copy it exactly from SimpleFIN Bridge.");
+      return;
+    }
+    setSimplefinStatus("Connecting…");
+    fetch(claimUrl, { method: "POST" })
+      .then(function (resp) {
+        if (!resp.ok) throw new Error("Claim failed (" + resp.status + "). The token may already have been used — setup tokens work once. Create a fresh one in SimpleFIN Bridge and try again.");
+        return resp.text();
+      })
+      .then(function (access) {
+        access = access.trim();
+        if (!/^https:\/\//.test(access)) throw new Error("SimpleFIN returned something unexpected — try a fresh setup token.");
+        state.sync.simplefinAccess = access;
+        state.sync.simplefinLastFetch = 0;
+        $("simplefinToken").value = "";
+        save();
+        renderSimplefinSettings();
+        setSimplefinStatus("Connected — fetching your transactions…");
+        return fetchBankTransactions(true);
+      })
+      .catch(function (err) { setSimplefinStatus(err.message || "Connection failed."); });
+  });
+  $("disconnectSimplefin").addEventListener("click", function () {
+    delete state.sync.simplefinAccess;
+    delete state.sync.simplefinLastFetch;
+    save();
+    renderSimplefinSettings();
+    setSimplefinStatus("Disconnected on this device. To fully cut access, also revoke this app in your SimpleFIN Bridge dashboard. Imported transactions stay in the tracker.");
+  });
+  $("fetchBank").addEventListener("click", function () { fetchBankTransactions(true); });
+  $("fetchBankSettings").addEventListener("click", function () { fetchBankTransactions(true); });
   $("addAccount").addEventListener("click", function () {
     var name = $("acctName").value.trim();
     if (!name) { $("acctName").focus(); return; }
@@ -3359,8 +3426,152 @@
 
   function isDuplicate(r) {
     return state.txs.some(function (t) {
+      if (r.sourceId && t.sourceId === r.sourceId) return true;
       return t.date === r.date && Math.abs(t.amount - r.amount) < 0.005 && t.type === r.type;
     });
+  }
+  // ---- Bank sync via SimpleFIN (2026-12-14) ----
+  // Setup token = base64 claim URL; POST once -> access URL with Basic
+  // credentials. GET {access}/accounts returns balances + transactions;
+  // amounts are signed strings, positive = money into the account.
+  // The Bridge allows cross-origin browser calls, so no proxy needed.
+  // Access URL lives in state.sync (this device only, never synced).
+  function simplefinAccountName(acct) {
+    var org = (acct.org && acct.org.name) || "";
+    var name = acct.name || "";
+    if (org && name && name.toLowerCase().indexOf(org.toLowerCase()) === -1) return org + " " + name;
+    return name || org || "Bank account";
+  }
+  // Pure converter: SimpleFIN account set -> import preview rows +
+  // Worth-tab account updates. Card payments are skipped (they would
+  // double-count against the purchases), pending rows (posted=0) too.
+  function simplefinRows(accountSet) {
+    var rows = [], skipped = 0, accounts = [];
+    ((accountSet && accountSet.accounts) || []).forEach(function (acct) {
+      var label = simplefinAccountName(acct);
+      var bal = parseFloat(acct.balance);
+      if (!isNaN(bal)) {
+        accounts.push({
+          simplefinId: String(acct.id), name: label,
+          kind: bal < 0 ? "debt" : "asset", balance: Math.abs(bal)
+        });
+      }
+      (acct.transactions || []).forEach(function (tx) {
+        var amt = parseFloat(tx.amount);
+        if (!tx.posted || isNaN(amt) || amt === 0) { skipped++; return; }
+        var desc = stripWalletPrefix(String(tx.description || tx.payee || "").replace(/\s+/g, " ").trim());
+        if (!desc || /(^|\s)(e?payment|autopay|auto pay)\b/i.test(desc)) { skipped++; return; }
+        var type = amt < 0 ? "expense" : "income";
+        rows.push({
+          date: new Date(tx.posted * 1000).toISOString().slice(0, 10),
+          desc: desc,
+          amount: Math.abs(amt),
+          type: type,
+          category: type === "income" ? "Income" : guessCategory(desc),
+          card: label,
+          sourceId: String(acct.id) + ":" + String(tx.id)
+        });
+      });
+    });
+    rows.sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
+    return { rows: rows, skipped: skipped, accounts: accounts };
+  }
+  function simplefinAuth() {
+    var access = state.sync && state.sync.simplefinAccess;
+    if (!access) return null;
+    try {
+      var u = new URL(access);
+      var user = decodeURIComponent(u.username), pass = decodeURIComponent(u.password);
+      u.username = ""; u.password = "";
+      return {
+        base: u.toString().replace(/\/$/, ""),
+        header: "Basic " + btoa(user + ":" + pass)
+      };
+    } catch (e) { return null; }
+  }
+  function renderSimplefinSettings() {
+    var connected = !!(state.sync && state.sync.simplefinAccess);
+    $("simplefinConnect").style.display = connected ? "none" : "";
+    $("simplefinConnected").style.display = connected ? "" : "none";
+    $("fetchBank").style.display = connected ? "" : "none";
+    if (connected && !$("simplefinStatus").dataset.touched) {
+      $("simplefinStatus").textContent = state.sync.simplefinLastFetch
+        ? "Connected. Last fetch " + new Date(state.sync.simplefinLastFetch).toLocaleString() + "."
+        : "Connected. Fetch to pull your bank transactions.";
+    }
+  }
+  function setSimplefinStatus(msg) {
+    var el = $("simplefinStatus");
+    el.dataset.touched = "1";
+    el.textContent = msg;
+  }
+  function fetchBankTransactions(manual) {
+    var auth = simplefinAuth();
+    if (!auth) return Promise.resolve(false);
+    if (parsedRows.length && !manual) return Promise.resolve(false);
+    var now = Date.now();
+    var startMs = state.sync.simplefinLastFetch
+      ? Math.max(now - 45 * 86400000, state.sync.simplefinLastFetch - 7 * 86400000)
+      : now - 45 * 86400000;
+    var url = auth.base + "/accounts?start-date=" + Math.floor(startMs / 1000);
+    if (manual) { showImport("Fetching bank transactions…", ""); setSimplefinStatus("Fetching…"); }
+    return fetch(url, { headers: { Authorization: auth.header } })
+      .then(function (resp) {
+        if (resp.status === 403) throw new Error("SimpleFIN refused the connection (403) — the token may have been revoked or the subscription lapsed. Reconnect in Settings.");
+        if (!resp.ok) throw new Error("SimpleFIN returned " + resp.status + ".");
+        return resp.json();
+      })
+      .then(function (accountSet) {
+        var out = simplefinRows(accountSet);
+        state.sync.simplefinLastFetch = now;
+        // Balances -> Worth tab: create/update linked accounts, unless
+        // Avi deleted one (then it stays gone).
+        var ignore = state.sync.simplefinWorthIgnore || [];
+        var worthChanged = false;
+        out.accounts.forEach(function (a) {
+          if (ignore.indexOf(a.simplefinId) !== -1) return;
+          var existing = null;
+          (state.accounts || []).forEach(function (x) {
+            if (x.simplefinId === a.simplefinId) existing = x;
+          });
+          if (existing) {
+            if (existing.balance !== a.balance || existing.kind !== a.kind) {
+              existing.balance = a.balance; existing.kind = a.kind;
+              existing.updatedAt = now; worthChanged = true;
+            }
+          } else {
+            state.accounts = state.accounts || [];
+            state.accounts.push({
+              id: now + state.accounts.length, name: a.name, kind: a.kind,
+              balance: a.balance, updatedAt: now, simplefinId: a.simplefinId
+            });
+            worthChanged = true;
+          }
+        });
+        if (worthChanged) { snapshotNetWorth(); markDirty(); }
+        save();
+        renderSimplefinSettings();
+        var fresh = out.rows.filter(function (r) { return !isDuplicate(r); });
+        if (!fresh.length) {
+          var msg = "Bank sync: no new transactions" +
+            (out.skipped ? " (" + out.skipped + " card payments/pending skipped)" : "") + ".";
+          if (manual) { showImport(msg, "ok"); setSimplefinStatus(msg); }
+          render();
+          return true;
+        }
+        finishImport(out.rows, true);
+        setSimplefinStatus("Fetched " + fresh.length + " new transaction" + (fresh.length === 1 ? "" : "s") +
+          " — review them in the import preview above.");
+        render();
+        return true;
+      })
+      .catch(function (err) {
+        if (manual) {
+          showImport(err.message || "Bank fetch failed.", "err");
+          setSimplefinStatus(err.message || "Bank fetch failed.");
+        }
+        return false;
+      });
   }
 
   function renderPreview() {
@@ -3429,13 +3640,14 @@
 
   // Shared finish for screenshot + PDF + CSV: parsed rows -> preview table + status.
   // Returns true if any rows were found.
-  function finishImport(rows) {
+  function finishImport(rows, keepCards) {
     if (!rows.length) return false;
     // Every row from this import carries the card picked above the
-    // upload buttons ("" when none was picked).
+    // upload buttons ("" when none was picked) — except bank-sync rows,
+    // which arrive already tagged with their account.
     var card = pickedCard($("importCardSel"), $("importCardSelOther"));
     parsedRows = rows.map(function (r) {
-      r.card = card;
+      if (!keepCards) r.card = card;
       r.dup = isDuplicate(r);
       r.checked = !r.dup;
       return r;
@@ -3687,6 +3899,7 @@
         date: r.date,
         note: r.note || r.desc,
         card: r.card || "",
+        sourceId: r.sourceId || undefined,
         updatedAt: base
       });
     });
@@ -3712,7 +3925,14 @@
   // init
   txDateEl.value = localToday();
   renderCategories();
+  renderSimplefinSettings();
   render();
+  // Bank sync: fetch on open when connected and the last fetch is over
+  // 12 hours old (the Bridge refreshes about daily; ~24 requests/day).
+  if (state.sync && state.sync.simplefinAccess &&
+      Date.now() - (state.sync.simplefinLastFetch || 0) > 12 * 3600000) {
+    fetchBankTransactions(false);
+  }
 })();
 </script>
 <script>
