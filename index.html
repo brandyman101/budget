@@ -3523,7 +3523,7 @@
       })
       .then(function (accountSet) {
         var out = simplefinRows(accountSet);
-        state.sync.simplefinLastFetch = now;
+        state.sync.simplefinPendingFetch = now;
         // Balances -> Worth tab: create/update linked accounts, unless
         // Avi deleted one (then it stays gone).
         var ignore = state.sync.simplefinWorthIgnore || [];
@@ -3553,6 +3553,8 @@
         renderSimplefinSettings();
         var fresh = out.rows.filter(function (r) { return !isDuplicate(r); });
         if (!fresh.length) {
+          state.sync.simplefinLastFetch = now;
+          save();
           var msg = "Bank sync: no new transactions" +
             (out.skipped ? " (" + out.skipped + " card payments/pending skipped)" : "") + ".";
           if (manual) { showImport(msg, "ok"); setSimplefinStatus(msg); }
@@ -3903,6 +3905,10 @@
         updatedAt: base
       });
     });
+    if (state.sync.simplefinPendingFetch) {
+      state.sync.simplefinLastFetch = state.sync.simplefinPendingFetch;
+      delete state.sync.simplefinPendingFetch;
+    }
     markDirty();
     save();
     parsedRows = [];
@@ -3917,6 +3923,11 @@
   });
 
   $("importClear").addEventListener("click", function () {
+    if (state.sync.simplefinPendingFetch) {
+      state.sync.simplefinLastFetch = state.sync.simplefinPendingFetch;
+      delete state.sync.simplefinPendingFetch;
+      save();
+    }
     parsedRows = [];
     renderPreview();
     showImport("");
