@@ -556,6 +556,8 @@
       </div>
     </div>
     <button class="btn-primary" id="addRecurring">Add recurring</button>
+    <button class="btn-secondary" id="cancelRecEdit" style="display:none;margin-top:8px">Cancel edit</button>
+    <p class="hint" id="recurringStatus"></p>
     <div id="recurringList" style="margin-top:12px"></div>
     </details>
   </div>
@@ -2668,6 +2670,34 @@
   $("recBtnExpense").addEventListener("click", function () { setRecType("expense"); });
   $("recBtnIncome").addEventListener("click", function () { setRecType("income"); });
 
+  var editingRecId = null;
+  function startRecEdit(item) {
+    editingRecId = item.id;
+    setRecType(item.type);
+    $("recAmount").value = item.amount;
+    $("recDay").value = item.day;
+    $("recNote").value = item.note || "";
+    if (item.type !== "income" && state.categories.indexOf(item.category) !== -1) {
+      $("recCategory").value = item.category;
+      syncRecNewCat();
+    }
+    $("addRecurring").textContent = "Save changes";
+    $("cancelRecEdit").style.display = "";
+    $("recurringStatus").textContent = "Editing “" + (item.note || item.category) +
+      "”. Changing the day also moves its past transactions to the new day; amount/category changes apply from next month.";
+    document.getElementById("recurringDetails").open = true;
+    $("recDay").focus();
+  }
+  function endRecEdit() {
+    editingRecId = null;
+    $("addRecurring").textContent = "Add recurring";
+    $("cancelRecEdit").style.display = "none";
+    $("recAmount").value = ""; $("recDay").value = ""; $("recNote").value = ""; $("recNewCategory").value = "";
+  }
+  $("cancelRecEdit").addEventListener("click", function () {
+    endRecEdit();
+    $("recurringStatus").textContent = "";
+  });
   function renderRecurring() {
     var el = $("recurringList");
     var items = state.recurring || [];
@@ -2680,6 +2710,7 @@
       return '<div class="tx"><div class="tx-main"><span class="tx-cat">' + esc(item.type === "income" ? "Income" : item.category) + '</span>' +
         '<span class="tx-note">' + esc(item.note || "") + ' · day ' + item.day + ' · monthly</span></div>' +
         '<div class="tx-right"><span class="tx-amt ' + (item.type === "income" ? "inc" : "exp") + '">' + sign + money(item.amount) + '</span>' +
+        '<button class="tx-del" data-edit-rec="' + item.id + '" aria-label="Edit">✏️</button>' +
         '<button class="tx-del" data-id="' + item.id + '" aria-label="Delete">×</button></div></div>';
     }).join("");
     el.querySelectorAll(".tx-del").forEach(function (btn) {
@@ -2691,6 +2722,15 @@
         // the category dropdowns split by recurring categories, so they
         // must update too.
         save(); renderCategories(); render();
+      });
+    });
+    el.querySelectorAll("[data-edit-rec]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var item = null;
+        (state.recurring || []).forEach(function (r) {
+          if (String(r.id) === btn.getAttribute("data-edit-rec")) item = r;
+        });
+        if (item) startRecEdit(item);
       });
     });
   }
@@ -2716,16 +2756,44 @@
       if (state.categories.indexOf(cat) === -1) { state.categories.push(cat); }
     } else { cat = $("recCategory").value; }
     state.recurring = state.recurring || [];
-    state.recurring.push({
-      id: Date.now(),
-      type: recEntryType,
-      amount: Math.round(amt * 100) / 100,
-      category: cat,
-      note: note,
-      day: day,
-      lastMonth: null
-    });
-    $("recAmount").value = ""; $("recDay").value = ""; $("recNote").value = ""; $("recNewCategory").value = "";
+    if (editingRecId !== null) {
+      var item = null;
+      state.recurring.forEach(function (r) { if (String(r.id) === String(editingRecId)) item = r; });
+      if (item) {
+        var moved = 0;
+        if (item.day !== day) {
+          // Move past generated transactions to the new day (clamped
+          // to each month's length); future months generate on it.
+          state.txs.forEach(function (t) {
+            if (String(t.recurringId) !== String(item.id) || !t.date) return;
+            var y = parseInt(t.date.slice(0, 4), 10), m = parseInt(t.date.slice(5, 7), 10) - 1;
+            var dim = new Date(y, m + 1, 0).getDate();
+            var nd = t.date.slice(0, 8) + String(Math.min(day, dim)).padStart(2, "0");
+            if (nd !== t.date) { t.date = nd; t.updatedAt = Date.now(); moved++; }
+          });
+        }
+        item.type = recEntryType;
+        item.amount = Math.round(amt * 100) / 100;
+        item.category = cat;
+        item.note = note;
+        item.day = day;
+        $("recurringStatus").textContent = "Saved." + (moved
+          ? " Moved " + moved + " past transaction" + (moved === 1 ? "" : "s") + " to day " + day + "."
+          : "");
+      }
+      endRecEdit();
+    } else {
+      state.recurring.push({
+        id: Date.now(),
+        type: recEntryType,
+        amount: Math.round(amt * 100) / 100,
+        category: cat,
+        note: note,
+        day: day,
+        lastMonth: null
+      });
+      $("recAmount").value = ""; $("recDay").value = ""; $("recNote").value = ""; $("recNewCategory").value = "";
+    }
     markDirty();
     save();
     generateRecurring(); // adds this month's transaction right away
