@@ -3750,7 +3750,9 @@
       return '<div class="preview-row">' +
         '<input type="checkbox" data-i="' + i + '"' + (r.checked ? " checked" : "") + ">" +
         '<div class="preview-main"><div class="preview-desc">' + esc(r.desc) + "</div>" +
-        '<div class="preview-date">' + esc(r.date) + (r.card ? " · " + esc(r.card) : "") + (r.dup ? ' · <span class="preview-dup">possible duplicate</span>' : "") + "</div></div>" +
+        '<div class="preview-date">' + esc(r.date) + (r.card ? " · " + esc(r.card) : "") +
+        (r.paycheck ? " · 💼 " + esc(r.paycheck.office) + " paycheck" + (r.paycheck.counted ? " — already in income" : "") : "") +
+        (r.dup && !(r.paycheck && r.paycheck.counted) ? ' · <span class="preview-dup">possible duplicate</span>' : "") + "</div></div>" +
         '<span class="preview-amt">' + (r.type === "income" ? "+" : "−") + money(r.amount) + "</span>" +
         '<select data-cat="' + i + '">' + opts + "</select></div>";
     }).join("");
@@ -3803,6 +3805,22 @@
 
   // Shared finish for screenshot + PDF + CSV: parsed rows -> preview table + status.
   // Returns true if any rows were found.
+  // A bank deposit that matches a logged office paycheck (same gross
+  // amount, within 10 days) is that paycheck arriving — banks rarely
+  // name the payer on a check deposit, so amount+date is the tell.
+  function matchPaycheckDeposit(row) {
+    if (row.type !== "income") return null;
+    var best = null;
+    (state.paychecks || []).forEach(function (p) {
+      if (Math.abs(p.amount - row.amount) > 0.005) return;
+      var days = Math.abs((new Date(row.date + "T12:00:00") - new Date(p.date + "T12:00:00")) / 86400000);
+      if (days > 10) return;
+      var counted = linkedPaycheckTxs(state.txs, p.id).length > 0;
+      var cand = { id: p.id, office: p.office || "Office", counted: counted, days: days };
+      if (!best || (best.counted && !cand.counted) || (best.counted === cand.counted && cand.days < best.days)) best = cand;
+    });
+    return best;
+  }
   function finishImport(rows, keepCards) {
     if (!rows.length) return false;
     // Every row from this import carries the card picked above the
@@ -3812,6 +3830,8 @@
     parsedRows = rows.map(function (r) {
       if (!keepCards) r.card = card;
       r.dup = isDuplicate(r);
+      r.paycheck = matchPaycheckDeposit(r);
+      if (r.paycheck && r.paycheck.counted) r.dup = true;
       r.checked = !r.dup;
       return r;
     });
@@ -4054,6 +4074,17 @@
     if (!picked.length) { showImport("Nothing selected.", "err"); return; }
     var base = Date.now();
     picked.forEach(function (r, i) {
+      if (r.paycheck && !r.paycheck.counted) {
+        var p = null;
+        (state.paychecks || []).forEach(function (x) { if (String(x.id) === String(r.paycheck.id)) p = x; });
+        if (p) {
+          paycheckIncomeTxs(p, base + i * 10, state.taxRate).forEach(function (t) {
+            t.sourceId = r.sourceId || undefined;
+            state.txs.push(t);
+          });
+          return;
+        }
+      }
       state.txs.push({
         id: base + i,
         type: r.type,
