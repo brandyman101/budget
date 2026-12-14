@@ -853,7 +853,7 @@
       if (typeof t.note === "string") {
         var cleaned = t.note.replace(/(^|\s+)(pay over time|pay in full)$/i, "").trim();
         cleaned = stripWalletPrefix(cleaned);
-        if (cleaned !== t.note) { t.note = cleaned; changed = true; }
+        if (cleaned !== t.note) { t.note = cleaned; t.updatedAt = Date.now(); changed = true; }
       }
     });
     return changed;
@@ -880,7 +880,8 @@
           category: item.type === "income" ? "Income" : item.category,
           date: mk + "-" + String(day).padStart(2, "0"),
           note: item.note || "",
-          recurringId: item.id
+          recurringId: item.id,
+          updatedAt: Date.now()
         });
       }
       item.lastMonth = mk;
@@ -1490,7 +1491,9 @@
     txList.querySelectorAll(".tx-move").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var id = btn.getAttribute("data-move");
-        state.txs.forEach(function (t) { if (String(t.id) === id) t.vacation = !isVac; });
+        state.txs.forEach(function (t) {
+          if (String(t.id) === id) { t.vacation = !isVac; t.updatedAt = Date.now(); }
+        });
         markDirty();
         save(); render();
       });
@@ -1611,7 +1614,8 @@
       note: (p.office || "") + (p.note ? " · " + p.note : ""),
       card: "",
       vacation: false,
-      paycheckId: p.id
+      paycheckId: p.id,
+      updatedAt: Date.now()
     };
   }
   function paycheckIncomeTx(p, id, taxRate) {
@@ -1903,7 +1907,8 @@
       date: date,
       note: noteEl.value.trim(),
       card: card,
-      vacation: viewMode === "vacation"
+      vacation: viewMode === "vacation",
+      updatedAt: Date.now()
     });
     if (viewMode === "monthly") {
       var d = new Date(date + "T12:00:00");
@@ -2239,8 +2244,17 @@
         paychecks: ((state.deleted && state.deleted.paychecks) || []).concat((remote.data.deleted && remote.data.deleted.paychecks) || [])
       });
       var mine = state.txs.length, theirs = remote.data.txs.length;
+      // Per-transaction last-write-wins: the copy with the newer
+      // updatedAt stamp wins, ties keep this device's copy. (Before
+      // 2026-12-13 the server copy always won, so an edit made here —
+      // e.g. marking a transaction for travel — reverted on Sync now
+      // before it could ever be pushed.)
       var byId = {};
-      state.txs.concat(remote.data.txs).forEach(function (t) { byId[t.id] = t; });
+      remote.data.txs.forEach(function (t) { byId[t.id] = t; });
+      state.txs.forEach(function (t) {
+        var r = byId[t.id];
+        if (!r || (t.updatedAt || 0) >= (r.updatedAt || 0)) byId[t.id] = t;
+      });
       state.txs = withoutDead(Object.keys(byId).map(function (k) { return byId[k]; }), "txs");
       var recById = {};
       (state.recurring || []).concat(remote.data.recurring || []).forEach(function (r) { recById[r.id] = r; });
@@ -2901,7 +2915,8 @@
         category: r.type === "income" ? "Income" : r.category,
         date: r.date,
         note: r.note || r.desc,
-        card: r.card || ""
+        card: r.card || "",
+        updatedAt: base
       });
     });
     markDirty();
