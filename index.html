@@ -337,6 +337,7 @@
 
   <div class="card" id="tripCard" style="display:none">
     <h2>✈️ Trip fund</h2>
+    <div class="cat-tabs" id="tripTabs"></div>
     <div class="form-row">
       <div>
         <label for="tripName">Trip name</label>
@@ -354,6 +355,10 @@
     </div>
     <p class="hint" id="poolHint"></p>
     <div id="poolList" style="margin-top:8px"></div>
+    <div id="deleteTripWrap" style="margin-top:14px;display:none">
+      <button class="btn-secondary" id="deleteTrip">Delete this trip</button>
+      <p class="hint" id="deleteTripHint"></p>
+    </div>
   </div>
 
   <div class="card" id="insightsCard">
@@ -775,9 +780,9 @@
   // are kept (the list stays tiny) and travel with the sync payload so
   // every device honors them.
   function normalizeDeleted(del) {
-    var out = { txs: [], recurring: [], pool: [], paychecks: [] };
+    var out = { txs: [], recurring: [], pool: [], paychecks: [], trips: [] };
     if (del) {
-      ["txs", "recurring", "pool", "paychecks"].forEach(function (kind) {
+      ["txs", "recurring", "pool", "paychecks", "trips"].forEach(function (kind) {
         (del[kind] || []).forEach(function (id) {
           var s = String(id);
           if (out[kind].indexOf(s) === -1) out[kind].push(s);
@@ -812,13 +817,19 @@
         d.splitTargets = normalizeSplitTargets(d.splitTargets);
         d.deleted = normalizeDeleted(d.deleted);
         d.vacation = normalizeVacation(d.vacation);
+        // Multiple trips (2026-12-13): migrate the single legacy trip
+        // into the trips list. A device with real data pushes the
+        // migration on its next sync; an empty device stays clean so it
+        // can still pull.
+        var migrated = normalizeTrips(d);
         // State saved before the dirty flag existed: treat existing local
         // data as unsynced (push it), an empty device as clean (pull).
         if (d.sync.dirty === undefined) d.sync.dirty = hasLocalData(d);
+        if (migrated && hasLocalData(d)) d.sync.dirty = true;
         return d;
       }
     } catch (e) { /* corrupted storage: start fresh */ }
-    return { txs: [], categories: DEFAULT_CATS.slice(), budgets: {}, sync: {}, recurring: [], paychecks: [], taxRate: 0, catBuckets: {}, splitTargets: { needs: 50, wants: 30, savings: 20 }, deleted: { txs: [], recurring: [], pool: [], paychecks: [] }, vacation: { name: "Aruba", budget: 0, pool: [] } };
+    return { txs: [], categories: DEFAULT_CATS.slice(), budgets: {}, sync: {}, recurring: [], paychecks: [], taxRate: 0, catBuckets: {}, splitTargets: { needs: 50, wants: 30, savings: 20 }, deleted: { txs: [], recurring: [], pool: [], paychecks: [], trips: [] }, vacation: { name: "Aruba", budget: 0, pool: [] }, trips: [{ id: "trip-1", name: "Aruba", budget: 0, pool: [], updatedAt: 0 }] };
   }
   // Trip fund: { name, budget, pool: [{id, amount, date}] }. Saved data
   // from before this feature has no vacation field; default the trip to
@@ -831,7 +842,79 @@
       pool: Array.isArray(v.pool) ? v.pool.filter(function (p) { return p && typeof p.amount === "number" && p.amount > 0; }) : []
     };
   }
-  function save() { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
+  // Multiple trips (2026-12-13): state.trips is a list of
+  // {id, name, budget, pool, updatedAt}; a trip transaction carries
+  // vacation:true (keeps it out of Monthly, and lets an older cached
+  // version still see it) plus tripId naming its trip. state.vacation
+  // stays as a legacy mirror of the first trip for that older version.
+  // normalizeTrips(d) sanitizes/migrates a state-like object in place
+  // and returns true when it changed something worth pushing.
+  function sanitizeTrip(t, fallbackId) {
+    if (!t || typeof t !== "object") return null;
+    return {
+      id: t.id !== undefined && t.id !== null && t.id !== "" ? t.id : fallbackId,
+      name: typeof t.name === "string" && t.name.trim() ? t.name.trim() : "Trip",
+      budget: typeof t.budget === "number" && t.budget > 0 ? t.budget : 0,
+      pool: Array.isArray(t.pool) ? t.pool.filter(function (p) { return p && typeof p.amount === "number" && p.amount > 0; }) : [],
+      updatedAt: typeof t.updatedAt === "number" ? t.updatedAt : 0
+    };
+  }
+  function normalizeTrips(d) {
+    var changed = false;
+    if (Array.isArray(d.trips) && d.trips.length) {
+      // Sanitize in place: replacing trip objects would orphan closures
+      // (e.g. the pool-remove handler) that captured the old object.
+      d.trips = d.trips.filter(function (t) { return t && typeof t === "object"; });
+      d.trips.forEach(function (t, i) {
+        var s = sanitizeTrip(t, "trip-" + (i + 1));
+        t.id = s.id; t.name = s.name; t.budget = s.budget;
+        t.pool = s.pool; t.updatedAt = s.updatedAt;
+      });
+    }
+    if (!Array.isArray(d.trips) || !d.trips.length) {
+      // Legacy single trip becomes the first trip. The fixed id lets two
+      // devices migrating independently converge on the same trip.
+      var v = normalizeVacation(d.vacation);
+      d.trips = [{ id: "trip-1", name: v.name, budget: v.budget, pool: v.pool, updatedAt: 0 }];
+      changed = true;
+    }
+    // Trip transactions without a trip (pre-multi-trip data, or an older
+    // version marked them) belong to the first trip; so do transactions
+    // pointing at a trip that no longer exists.
+    var ids = d.trips.map(function (t) { return String(t.id); });
+    (d.txs || []).forEach(function (t) {
+      if (t.vacation && ids.indexOf(String(t.tripId)) === -1) {
+        t.tripId = d.trips[0].id;
+        changed = true;
+      }
+    });
+    return changed;
+  }
+  // The trip currently shown in the Vacation tab (per-device UI state,
+  // like the view mode). Falls back to the first trip.
+  var selectedTripId = loadUiState().tripId || null;
+  function selectedTrip() {
+    normalizeTrips(state);
+    for (var i = 0; i < state.trips.length; i++) {
+      if (String(state.trips[i].id) === String(selectedTripId)) return state.trips[i];
+    }
+    return state.trips[0];
+  }
+  function setSelectedTrip(id) {
+    selectedTripId = id;
+    var ui = loadUiState();
+    ui.tripId = id;
+    try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch (e) { /* private mode: don't remember */ }
+  }
+  function save() {
+    // Keep the legacy single-trip field mirroring the first trip so an
+    // older cached version of the app still shows that trip correctly.
+    if (state.trips && state.trips.length) {
+      var t0 = state.trips[0];
+      state.vacation = { name: t0.name, budget: t0.budget, pool: t0.pool };
+    }
+    localStorage.setItem(STORE_KEY, JSON.stringify(state));
+  }
   // Removes a trailing "Pay Over Time" / "Pay In Full" from transaction
   // notes (the Amex plan type that used to be swept into descriptions).
   // Returns true if any note changed. Idempotent: a clean note is a no-op.
@@ -937,17 +1020,21 @@
     state.txs.forEach(function (t) { b += t.type === "income" ? t.amount : -t.amount; });
     return b;
   }
-  // ---- Vacation (separate pot) ----
-  function vacTxs() { return state.txs.filter(function (t) { return !!t.vacation; }); }
+  // ---- Vacation (separate pots, one per trip) ----
+  function vacTxs(trip) {
+    return state.txs.filter(function (t) {
+      return !!t.vacation && String(t.tripId) === String(trip.id);
+    });
+  }
   // Trip spending, net of any trip refunds (income on the trip).
-  function vacSpent() {
+  function vacSpent(trip) {
     var s = 0;
-    vacTxs().forEach(function (t) { s += t.type === "income" ? -t.amount : t.amount; });
+    vacTxs(trip).forEach(function (t) { s += t.type === "income" ? -t.amount : t.amount; });
     return s;
   }
-  function poolTotal() {
+  function poolTotal(trip) {
     var s = 0;
-    (state.vacation.pool || []).forEach(function (p) { s += p.amount; });
+    (trip.pool || []).forEach(function (p) { s += p.amount; });
     return s;
   }
   // Budget for a category in a given month: the most recent budget set on or before that month.
@@ -1298,7 +1385,7 @@
   }
 
   function render() {
-    state.vacation = normalizeVacation(state.vacation);
+    normalizeTrips(state);
     var vac = viewMode === "vacation";
     var cf = viewMode === "cashflow";
     var pay = viewMode === "paychecks";
@@ -1325,8 +1412,8 @@
     if (vac) {
       renderVacationHeader();
       renderTrip();
-      txListTitle.textContent = state.vacation.name + " transactions";
-      var vacList = vacTxs().slice().sort(txByDateDesc);
+      txListTitle.textContent = selectedTrip().name + " transactions";
+      var vacList = vacTxs(selectedTrip()).slice().sort(txByDateDesc);
       var vacCardList = applyCardFilter(vacList);
       renderCatTabs(vacCardList);
       renderTxList(applyCatTab(vacCardList), true, vacList.length ? "No trip transactions on this card." : null);
@@ -1473,7 +1560,7 @@
     }
     txList.innerHTML = list.map(function (t) {
       var sign = t.type === "income" ? "+" : "−";
-      var moveTitle = isVac ? "Move back to monthly" : "Move to vacation";
+      var moveTitle = isVac ? "Move back to monthly" : "Move to " + selectedTrip().name;
       return '<div class="tx"><div class="tx-main"><span class="tx-cat">' + esc(t.category) + '</span>' +
         '<span class="tx-note">' + esc(t.date) + (t.note ? " · " + esc(t.note) : "") + (t.card ? " · " + esc(t.card) : "") + (t.recurringId ? " 🔁" : "") + '</span></div>' +
         '<div class="tx-right"><span class="tx-amt ' + (t.type === "income" ? "inc" : "exp") + '">' + sign + money(Math.abs(t.amount)) + '</span>' +
@@ -1492,7 +1579,11 @@
       btn.addEventListener("click", function () {
         var id = btn.getAttribute("data-move");
         state.txs.forEach(function (t) {
-          if (String(t.id) === id) { t.vacation = !isVac; t.updatedAt = Date.now(); }
+          if (String(t.id) === id) {
+            t.vacation = !isVac;
+            if (isVac) delete t.tripId; else t.tripId = selectedTrip().id;
+            t.updatedAt = Date.now();
+          }
         });
         markDirty();
         save(); render();
@@ -1502,8 +1593,8 @@
   // Vacation header: the four boxes become Trip budget / In the pool /
   // Spent / Left in pool.
   function renderVacationHeader() {
-    var trip = state.vacation;
-    var spent = vacSpent(), pool = poolTotal(), left = pool - spent;
+    var trip = selectedTrip();
+    var spent = vacSpent(trip), pool = poolTotal(trip), left = pool - spent;
     balanceLabel.textContent = "Trip budget";
     balanceValue.textContent = money(trip.budget);
     balanceValue.className = "value";
@@ -1824,12 +1915,43 @@
       '<div class="donut-legend">' + legend + '</div></div>';
   }
   function renderTrip() {
-    var trip = state.vacation;
+    var trip = selectedTrip();
+    // Trip picker pills + a "+ New trip" pill.
+    $("tripTabs").innerHTML = state.trips.map(function (t) {
+      return '<button type="button" class="cat-tab' + (String(t.id) === String(trip.id) ? " active" : "") +
+        '" data-trip="' + esc(String(t.id)) + '">' + esc(t.name) + "</button>";
+    }).join("") + '<button type="button" class="cat-tab" data-trip="__new__">+ New trip</button>';
+    $("tripTabs").querySelectorAll("[data-trip]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var id = btn.getAttribute("data-trip");
+        if (id === "__new__") {
+          var nt = { id: Date.now(), name: "New trip", budget: 0, pool: [], updatedAt: Date.now() };
+          state.trips.push(nt);
+          setSelectedTrip(nt.id);
+          markDirty();
+          save(); render();
+          tripNameEl.focus();
+          tripNameEl.select();
+        } else {
+          setSelectedTrip(id);
+          render();
+        }
+      });
+    });
+    // Delete: only for an empty trip, and never the last one — a real
+    // trip's history can't be dumped back into Monthly by a stray tap.
+    var tripTxCount = vacTxs(trip).length;
+    $("deleteTripWrap").style.display = state.trips.length > 1 ? "" : "none";
+    $("deleteTrip").disabled = tripTxCount > 0;
+    $("deleteTripHint").textContent = tripTxCount > 0
+      ? "This trip has " + tripTxCount + " transaction" + (tripTxCount === 1 ? "" : "s") +
+        " — move them back to Monthly (↩) before deleting it."
+      : "Removes this trip and its money pool.";
     // Don't clobber text the user is typing: only fill an input when it
     // isn't the one being edited.
     if (document.activeElement !== tripNameEl) tripNameEl.value = trip.name;
     if (document.activeElement !== tripBudgetEl) tripBudgetEl.value = trip.budget > 0 ? trip.budget : "";
-    var pool = poolTotal();
+    var pool = poolTotal(trip);
     if (trip.budget > 0 && pool < trip.budget) {
       poolHint.textContent = "Set aside " + money(trip.budget - pool) + " more to fully fund your " + money(trip.budget) + " trip.";
     } else if (trip.budget > 0) {
@@ -1848,7 +1970,7 @@
       poolList.querySelectorAll("[data-pool]").forEach(function (btn) {
         btn.addEventListener("click", function () {
           tombstone("pool", btn.getAttribute("data-pool"));
-          state.vacation.pool = (state.vacation.pool || []).filter(function (p) { return String(p.id) !== btn.getAttribute("data-pool"); });
+          trip.pool = (trip.pool || []).filter(function (p) { return String(p.id) !== btn.getAttribute("data-pool"); });
           markDirty();
           save(); render();
         });
@@ -1875,18 +1997,32 @@
     setTimeout(function () { $("amount").focus({ preventScroll: true }); }, 450);
   });
   $("saveTrip").addEventListener("click", function () {
+    var trip = selectedTrip();
     var name = tripNameEl.value.trim();
     var bud = parseFloat(tripBudgetEl.value);
-    if (name) state.vacation.name = name;
-    state.vacation.budget = (!bud || bud < 0) ? 0 : Math.round(bud * 100) / 100;
+    if (name) trip.name = name;
+    trip.budget = (!bud || bud < 0) ? 0 : Math.round(bud * 100) / 100;
+    trip.updatedAt = Date.now();
     markDirty();
     save(); render();
   });
   $("addPool").addEventListener("click", function () {
     var amt = parseFloat(poolAmountEl.value);
     if (!amt || amt <= 0) { poolAmountEl.focus(); return; }
-    state.vacation.pool.push({ id: Date.now(), amount: Math.round(amt * 100) / 100, date: localToday() });
+    // No updatedAt stamp here: pool money merges by id on sync, and the
+    // stamp is reserved for name/budget edits (see applyRemoteData).
+    selectedTrip().pool.push({ id: Date.now(), amount: Math.round(amt * 100) / 100, date: localToday() });
     poolAmountEl.value = "";
+    markDirty();
+    save(); render();
+  });
+  $("deleteTrip").addEventListener("click", function () {
+    var trip = selectedTrip();
+    if (state.trips.length <= 1 || vacTxs(trip).length) return;
+    tombstone("trips", trip.id);
+    (trip.pool || []).forEach(function (p) { tombstone("pool", p.id); });
+    state.trips = state.trips.filter(function (t) { return String(t.id) !== String(trip.id); });
+    setSelectedTrip(state.trips[0].id);
     markDirty();
     save(); render();
   });
@@ -1908,6 +2044,7 @@
       note: noteEl.value.trim(),
       card: card,
       vacation: viewMode === "vacation",
+      tripId: viewMode === "vacation" ? selectedTrip().id : undefined,
       updatedAt: Date.now()
     });
     if (viewMode === "monthly") {
@@ -2081,8 +2218,12 @@
         var d = JSON.parse(r.result);
         if (!Array.isArray(d.txs)) throw new Error("bad file");
         var del = normalizeDeleted(d.deleted);
-        state = { txs: d.txs.filter(function (t) { return del.txs.indexOf(String(t.id)) === -1; }), categories: ensureDefaultCats(d.categories || DEFAULT_CATS.slice()), budgets: d.budgets || {}, sync: d.sync || state.sync, recurring: (d.recurring || []).filter(function (r) { return del.recurring.indexOf(String(r.id)) === -1; }), paychecks: (d.paychecks || []).filter(function (p) { return del.paychecks.indexOf(String(p.id)) === -1; }), taxRate: typeof d.taxRate === "number" ? d.taxRate : 0, catBuckets: d.catBuckets && typeof d.catBuckets === "object" ? d.catBuckets : {}, splitTargets: normalizeSplitTargets(d.splitTargets), deleted: del, vacation: normalizeVacation(d.vacation) };
-        state.vacation.pool = withoutDead(state.vacation.pool, "pool");
+        state = { txs: d.txs.filter(function (t) { return del.txs.indexOf(String(t.id)) === -1; }), categories: ensureDefaultCats(d.categories || DEFAULT_CATS.slice()), budgets: d.budgets || {}, sync: d.sync || state.sync, recurring: (d.recurring || []).filter(function (r) { return del.recurring.indexOf(String(r.id)) === -1; }), paychecks: (d.paychecks || []).filter(function (p) { return del.paychecks.indexOf(String(p.id)) === -1; }), taxRate: typeof d.taxRate === "number" ? d.taxRate : 0, catBuckets: d.catBuckets && typeof d.catBuckets === "object" ? d.catBuckets : {}, splitTargets: normalizeSplitTargets(d.splitTargets), deleted: del, vacation: normalizeVacation(d.vacation), trips: d.trips };
+        normalizeTrips(state);
+        state.trips = withoutDead(state.trips, "trips");
+        if (!state.trips.length) normalizeTrips(state);
+        state.trips.forEach(function (t) { t.pool = withoutDead(t.pool, "pool"); });
+        normalizeTrips(state);
         state.sync.dirty = true;
         save(); renderCategories(); render();
         alert("Imported " + state.txs.length + " transactions.");
@@ -2107,7 +2248,10 @@
     showSync(state.sync.url ? "Sync settings saved." : "Sync is off.", state.sync.url ? "ok" : "");
   });
   function syncPayload() {
-    return { txs: state.txs, categories: state.categories, budgets: state.budgets, recurring: state.recurring, paychecks: state.paychecks || [], taxRate: state.taxRate || 0, catBuckets: state.catBuckets || {}, splitTargets: normalizeSplitTargets(state.splitTargets), deleted: normalizeDeleted(state.deleted), vacation: normalizeVacation(state.vacation) };
+    normalizeTrips(state);
+    // vacation: legacy mirror of the first trip, for an older cached
+    // version of the app syncing against the same data.
+    return { txs: state.txs, categories: state.categories, budgets: state.budgets, recurring: state.recurring, paychecks: state.paychecks || [], taxRate: state.taxRate || 0, catBuckets: state.catBuckets || {}, splitTargets: normalizeSplitTargets(state.splitTargets), deleted: normalizeDeleted(state.deleted), trips: state.trips, vacation: { name: state.trips[0].name, budget: state.trips[0].budget, pool: state.trips[0].pool } };
   }
   // ---- end-to-end encryption for sync (2026-11-17) ----
   // With a passphrase set, the sync payload is encrypted on this device
@@ -2235,13 +2379,14 @@
   // copy when it is newer and at least as complete, else merge.
   function applyRemoteData(remote) {
     if (remote && remote.data && Array.isArray(remote.data.txs)) {
-      state.vacation = normalizeVacation(state.vacation);
+      normalizeTrips(state);
       // Merge tombstones first: a delete made on any device wins everywhere.
       state.deleted = normalizeDeleted({
         txs: ((state.deleted && state.deleted.txs) || []).concat((remote.data.deleted && remote.data.deleted.txs) || []),
         recurring: ((state.deleted && state.deleted.recurring) || []).concat((remote.data.deleted && remote.data.deleted.recurring) || []),
         pool: ((state.deleted && state.deleted.pool) || []).concat((remote.data.deleted && remote.data.deleted.pool) || []),
-        paychecks: ((state.deleted && state.deleted.paychecks) || []).concat((remote.data.deleted && remote.data.deleted.paychecks) || [])
+        paychecks: ((state.deleted && state.deleted.paychecks) || []).concat((remote.data.deleted && remote.data.deleted.paychecks) || []),
+        trips: ((state.deleted && state.deleted.trips) || []).concat((remote.data.deleted && remote.data.deleted.trips) || [])
       });
       var mine = state.txs.length, theirs = remote.data.txs.length;
       // Per-transaction last-write-wins: the copy with the newer
@@ -2262,6 +2407,52 @@
       var payById = {};
       (state.paychecks || []).concat(remote.data.paychecks || []).forEach(function (p) { if (p && p.id) payById[p.id] = p; });
       state.paychecks = withoutDead(Object.keys(payById).map(function (k) { return payById[k]; }), "paychecks");
+      // Trips merge by id: name/budget follow the newer updatedAt stamp
+      // (ties keep this device's), pool money always unions by id minus
+      // tombstones — adding to the pool on two devices keeps both.
+      normalizeTrips(state);
+      var remoteTrips = Array.isArray(remote.data.trips) && remote.data.trips.length
+        ? remote.data.trips.map(function (t, i) { return sanitizeTrip(t, "trip-" + (i + 1)); }).filter(function (t) { return !!t; })
+        : null;
+      if (remoteTrips) {
+        var localTrips = state.trips;
+        var tripById = {};
+        remoteTrips.forEach(function (t) { tripById[String(t.id)] = t; });
+        localTrips.forEach(function (t) {
+          var r = tripById[String(t.id)];
+          if (!r || (t.updatedAt || 0) >= (r.updatedAt || 0)) tripById[String(t.id)] = t;
+        });
+        state.trips = Object.keys(tripById).map(function (k) { return tripById[k]; });
+        // Pool union per trip, from both copies (the scalar loser's pool
+        // still counts).
+        var poolUnion = {};
+        localTrips.concat(remoteTrips).forEach(function (t) {
+          var m = poolUnion[String(t.id)] = poolUnion[String(t.id)] || {};
+          (t.pool || []).forEach(function (p) { if (p && p.id) m[String(p.id)] = p; });
+        });
+        state.trips.forEach(function (t) {
+          var m = poolUnion[String(t.id)] || {};
+          t.pool = withoutDead(Object.keys(m).map(function (k) { return m[k]; }), "pool");
+        });
+        state.trips = withoutDead(state.trips, "trips");
+        if (!state.trips.length) {
+          // Both devices deleted different trips and none survive:
+          // start over with the legacy trip rather than none at all.
+          var lv = normalizeVacation(remote.data.vacation);
+          state.trips = [{ id: "trip-1", name: lv.name, budget: lv.budget, pool: [], updatedAt: 0 }];
+        }
+      } else if (remote.data.vacation && Array.isArray(remote.data.vacation.pool)) {
+        // Older version pushed: its single-trip pool merges into the
+        // first trip (name/budget adopt in the newer-copy branch below).
+        var legacyPool = {};
+        (state.trips[0].pool || []).concat(remote.data.vacation.pool).forEach(function (p) {
+          if (p && p.id) legacyPool[String(p.id)] = p;
+        });
+        state.trips[0].pool = withoutDead(Object.keys(legacyPool).map(function (k) { return legacyPool[k]; }), "pool");
+      }
+      // Any trip transaction whose trip is gone (deleted on another
+      // device while this one added to it) lands in the first trip.
+      normalizeTrips(state);
       if ((remote.updatedAt || 0) > (state.sync.lastSyncAt || 0) && theirs >= mine) {
         state.categories = remote.data.categories || state.categories;
         state.budgets = remote.data.budgets || state.budgets;
@@ -2272,12 +2463,13 @@
         // (older remotes have neither field — keep the local ones).
         if (remote.data.catBuckets) state.catBuckets = remote.data.catBuckets;
         if (remote.data.splitTargets) state.splitTargets = normalizeSplitTargets(remote.data.splitTargets);
-        // Trip name/budget adopt the newer copy (older remotes have no
-        // vacation field — never let that reset the local trip).
-        if (remote.data.vacation) {
+        // Legacy single-trip name/budget adopt the newer copy into the
+        // first trip (only when the remote predates multiple trips;
+        // otherwise the trip merge above already settled it).
+        if (!remoteTrips && remote.data.vacation) {
           var rv = normalizeVacation(remote.data.vacation);
-          state.vacation.name = rv.name;
-          state.vacation.budget = rv.budget;
+          state.trips[0].name = rv.name;
+          state.trips[0].budget = rv.budget;
         }
       } else {
         (remote.data.categories || []).forEach(function (c) { if (state.categories.indexOf(c) === -1) state.categories.push(c); });
@@ -2290,13 +2482,6 @@
       // (Transport) a stale device may have sent back, and adds any
       // missing defaults.
       state.categories = ensureDefaultCats(state.categories);
-      // Pool contributions always merge by id (minus tombstones), in both
-      // branches — adding money on two devices between syncs keeps both.
-      if (remote.data.vacation && Array.isArray(remote.data.vacation.pool)) {
-        var poolById = {};
-        (state.vacation.pool || []).concat(remote.data.vacation.pool).forEach(function (p) { if (p && p.id) poolById[p.id] = p; });
-        state.vacation.pool = withoutDead(Object.keys(poolById).map(function (k) { return poolById[k]; }), "pool");
-      }
     }
     // Clean any type words off notes that arrived from another device or
     // an older version; if anything changed, the next sync pushes it back.
