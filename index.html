@@ -378,9 +378,11 @@
   </div>
 
   <div class="card" id="billsCard" style="display:none">
-    <h2>📅 Upcoming bills</h2>
-    <div id="billsList"></div>
-    <p class="hint" id="billsHint"></p>
+    <details id="billsDetails" class="section-details">
+      <summary><h2>📅 Upcoming bills <span class="hint" id="billsSummaryExtra" style="margin:0"></span></h2></summary>
+      <div id="billsList"></div>
+      <p class="hint" id="billsHint"></p>
+    </details>
   </div>
 
   <div class="card">
@@ -391,6 +393,8 @@
     </div>
 
     <div id="addForm">
+    <details id="addDetails" class="section-details">
+      <summary><h2>➕ New transaction</h2></summary>
     <div class="type-toggle">
       <button id="btnExpense" class="active-expense">− Expense</button>
       <button id="btnIncome">+ Income</button>
@@ -431,6 +435,7 @@
       <input type="text" id="newCategory" placeholder="New category name">
       <button class="btn-secondary" id="addCategory">Add category</button>
     </div>
+    </details>
     </div>
   </div>
 
@@ -556,7 +561,8 @@
   </div>
 
   <div class="card" id="importCard">
-    <h2>Import from screenshot or PDF</h2>
+    <details id="importDetails" class="section-details">
+      <summary><h2>📥 Import transactions <span class="hint" id="importSummaryExtra" style="margin:0"></span></h2></summary>
     <p class="hint" style="margin-top:0;margin-bottom:10px">Snap a photo of your card statement, or upload statement PDFs or CSV files — you can pick several at once. The text is read on this device — your files are never uploaded anywhere.</p>
     <div class="form-row">
       <div>
@@ -584,6 +590,7 @@
       <button class="btn-primary" id="importSelected" style="flex:1">Add selected to tracker</button>
       <button class="btn-secondary" id="importClear">Clear</button>
     </div>
+    </details>
   </div>
 
   <div class="card" id="budgetsCard">
@@ -763,6 +770,9 @@
     });
   }
   setupCollapsible("recurringDetails", "recurringOpen", false);
+  setupCollapsible("billsDetails", "billsOpen", false);
+  setupCollapsible("addDetails", "addOpen", false);
+  setupCollapsible("importDetails", "importOpen", false);
   setupCollapsible("txDetails", "txOpen", true);
   setupCollapsible("insightsDetails", "insightsOpen", true);
 
@@ -1316,6 +1326,7 @@
         (b.detected ? ' <button class="tx-del" data-ignore-bill="' + esc(b.key) + '" aria-label="Not a bill">×</button>' : "") +
         "</span></div>";
     }).join("");
+    $("billsSummaryExtra").textContent = "· " + money(total30) + " due in 30 days";
     $("billsHint").textContent = "About " + money(total30) + " in bills due in the next 30 days. " +
       "Detected from your history — × hides one that isn't a bill.";
     $("billsList").querySelectorAll("[data-ignore-bill]").forEach(function (btn) {
@@ -2463,6 +2474,7 @@
   // in Monthly/Vacation mode, so switch there first if needed).
   $("fabAdd").addEventListener("click", function () {
     if (viewMode === "cashflow" || viewMode === "paychecks" || viewMode === "networth") setViewMode("monthly");
+    document.getElementById("addDetails").open = true;
     addForm.scrollIntoView({ behavior: "smooth", block: "center" });
     setTimeout(function () { $("amount").focus({ preventScroll: true }); }, 450);
   });
@@ -3577,11 +3589,15 @@
   }
 
   function renderPreview() {
+    var extra = $("importSummaryExtra");
+    if (extra) extra.textContent = parsedRows.length
+      ? "· " + parsedRows.length + " to review" : "";
     if (!parsedRows.length) {
       previewList.innerHTML = "";
       previewActions.style.display = "none";
       return;
     }
+    document.getElementById("importDetails").open = true;
     previewList.innerHTML = parsedRows.map(function (r, i) {
       var opts = state.categories.map(function (c) {
         return '<option value="' + esc(c) + '"' + (c === r.category ? " selected" : "") + ">" + esc(c) + "</option>";
