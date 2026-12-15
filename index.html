@@ -380,6 +380,15 @@
   <div class="card" id="billsCard" style="display:none">
     <details id="billsDetails" class="section-details">
       <summary><h2>📅 Upcoming bills <span class="hint" id="billsSummaryExtra" style="margin:0"></span></h2></summary>
+      <div class="form-row" style="margin-bottom:8px">
+        <div>
+          <label for="billsSort">Sort by</label>
+          <select id="billsSort">
+            <option value="soonest">Soonest due</option>
+            <option value="recent">Most recent charge</option>
+          </select>
+        </div>
+      </div>
       <div id="billsList"></div>
       <p class="hint" id="billsHint"></p>
     </details>
@@ -794,6 +803,17 @@
   }
   setupCollapsible("recurringDetails", "recurringOpen", false);
   setupCollapsible("billsDetails", "billsOpen", false);
+  (function () {
+    var sel = document.getElementById("billsSort");
+    if (!sel) return;
+    sel.value = loadUiState().billsSort || "soonest";
+    sel.addEventListener("change", function () {
+      var ui = loadUiState();
+      ui.billsSort = sel.value;
+      try { localStorage.setItem(UI_KEY, JSON.stringify(ui)); } catch (e) { /* private mode */ }
+      if (typeof renderBills === "function") renderBills();
+    });
+  })();
   setupCollapsible("addDetails", "addOpen", false);
   setupCollapsible("importDetails", "importOpen", false);
   setupCollapsible("txDetails", "txOpen", true);
@@ -1228,11 +1248,19 @@
         amount: amounts[Math.floor(amounts.length / 2)],
         cadence: cadence,
         nextDate: next.toISOString().slice(0, 10),
+        lastDate: last.date,
         count: list.length,
         detected: true
       });
     });
     return out.sort(function (a, b) { return a.nextDate < b.nextDate ? -1 : 1; });
+  }
+  function lastGeneratedDate(r) {
+    var last = "";
+    (state.txs || []).forEach(function (t) {
+      if (String(t.recurringId) === String(r.id) && t.date > last) last = t.date;
+    });
+    return last;
   }
   function upcomingBills() {
     var todayStr = localToday();
@@ -1252,6 +1280,7 @@
           key: "manual-" + r.id,
           name: r.note || r.category,
           amount: r.amount,
+          lastDate: lastGeneratedDate(r),
           cadence: "Weekly",
           nextDate: nd.getFullYear() + "-" + String(nd.getMonth() + 1).padStart(2, "0") + "-" + String(nd.getDate()).padStart(2, "0"),
           detected: false
@@ -1265,11 +1294,19 @@
         key: "manual-" + r.id,
         name: r.note || r.category,
         amount: r.amount,
+        lastDate: lastGeneratedDate(r),
         cadence: "Monthly",
         nextDate: d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"),
         detected: false
       });
     });
+    var sortMode = loadUiState().billsSort || "soonest";
+    if (sortMode === "recent") {
+      // Most recently charged first; never-charged manual items last.
+      return bills.sort(function (a, b) {
+        return (b.lastDate || "") < (a.lastDate || "") ? -1 : 1;
+      });
+    }
     return bills.sort(function (a, b) { return a.nextDate < b.nextDate ? -1 : 1; });
   }
   // ---- Net worth (Monarch-style, 2026-12-14) ----
