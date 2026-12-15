@@ -2919,6 +2919,35 @@
   $("nextMonth").addEventListener("click", function () { shiftMonth(1); });
   $("pillPrev").addEventListener("click", function () { shiftMonth(-1); });
   $("pillNext").addEventListener("click", function () { shiftMonth(1); });
+  // Desktop month flipping (Avi, 2026-12-14): ←/→ arrow keys and
+  // horizontal scroll (trackpad two-finger swipe, tilt-wheel). Monthly
+  // and Cash Flow only; never while typing in a field.
+  function monthKeysActive(e) {
+    if (viewMode !== "monthly" && viewMode !== "cashflow") return false;
+    var t = e.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return false;
+    return true;
+  }
+  document.addEventListener("keydown", function (e) {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    if (!monthKeysActive(e)) return;
+    e.preventDefault();
+    shiftMonth(e.key === "ArrowRight" ? 1 : -1);
+  });
+  var wheelAcc = 0, wheelCooldownUntil = 0;
+  document.addEventListener("wheel", function (e) {
+    if (!monthKeysActive(e)) return;
+    if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+    var now = Date.now();
+    if (now < wheelCooldownUntil) return;
+    wheelAcc += e.deltaX;
+    if (Math.abs(wheelAcc) >= 60) {
+      shiftMonth(wheelAcc > 0 ? 1 : -1);
+      wheelAcc = 0;
+      wheelCooldownUntil = now + 450;
+    }
+  }, { passive: true });
   // Swipe left/right to flip months (Avi, 2026-12-12). Mostly-horizontal
   // swipes only, and never when the touch starts on a control or the
   // horizontally scrolling category tabs.
