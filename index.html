@@ -2851,10 +2851,31 @@
         item.freq = freq;
         item.weekday = weekday;
         if (freq === "monthly") item.day = day;
-        item.lastMonth = null; // regenerate this month under the new schedule
-        $("recurringStatus").textContent = "Saved." + (moved
-          ? " Moved " + moved + " past transaction" + (moved === 1 ? "" : "s") + " to day " + day + "."
-          : "");
+        // Reconcile this month with the (possibly new) schedule: drop
+        // generated transactions that no longer fit — e.g. the old
+        // monthly entry after switching to weekly Fridays — then let
+        // generateRecurring refill the month. Past months stay as
+        // history.
+        var nowD = new Date();
+        var mkNow = monthKey(nowD.getFullYear(), nowD.getMonth());
+        var removedStale = 0;
+        state.txs = state.txs.filter(function (t) {
+          if (String(t.recurringId) !== String(item.id)) return true;
+          if (!t.date || t.date.slice(0, 7) !== mkNow) return true;
+          var fits;
+          if (freq === "weekly") {
+            fits = new Date(t.date + "T12:00:00").getDay() === weekday;
+          } else {
+            fits = String(t.id) === "rec-" + item.id + "-" + mkNow;
+          }
+          if (!fits) { tombstone("txs", t.id); removedStale++; }
+          return fits;
+        });
+
+        item.lastMonth = null; // regenerate this month under the schedule
+        $("recurringStatus").textContent = "Saved." +
+          (moved ? " Moved " + moved + " past transaction" + (moved === 1 ? "" : "s") + " to day " + day + "." : "") +
+          (removedStale ? " Removed " + removedStale + " transaction" + (removedStale === 1 ? "" : "s") + " from the old schedule this month." : "");
       }
       endRecEdit();
     } else {
