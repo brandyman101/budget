@@ -2752,7 +2752,7 @@
     $("addRecurring").textContent = "Save changes";
     $("cancelRecEdit").style.display = "";
     $("recurringStatus").textContent = "Editing “" + (item.note || item.category) +
-      "”. Changing the day also moves its past transactions to the new day; amount/category changes apply from next month.";
+      "”. Changing the day moves its past transactions to the new day; name/category relabel all its transactions; amount updates this month onward.";
     document.getElementById("recurringDetails").open = true;
     $("recDay").focus();
   }
@@ -2872,10 +2872,29 @@
           return fits;
         });
 
+        // Name/category edits relabel every generated transaction;
+        // amount edits update this month onward (past months keep
+        // what was actually paid then).
+        var relabeled = 0, repriced = 0;
+        state.txs.forEach(function (t) {
+          if (String(t.recurringId) !== String(item.id)) return;
+          var changedTx = false;
+          if (t.note !== item.note) { t.note = item.note; changedTx = true; }
+          var wantCat = item.type === "income" ? "Income" : item.category;
+          if (t.category !== wantCat) { t.category = wantCat; changedTx = true; }
+          if (changedTx) relabeled++;
+          if (t.date && t.date.slice(0, 7) >= mkNow && t.amount !== item.amount) {
+            t.amount = item.amount; changedTx = true; repriced++;
+          }
+          if (t.type !== item.type) { t.type = item.type; changedTx = true; }
+          if (changedTx) t.updatedAt = Date.now();
+        });
         item.lastMonth = null; // regenerate this month under the schedule
         $("recurringStatus").textContent = "Saved." +
           (moved ? " Moved " + moved + " past transaction" + (moved === 1 ? "" : "s") + " to day " + day + "." : "") +
-          (removedStale ? " Removed " + removedStale + " transaction" + (removedStale === 1 ? "" : "s") + " from the old schedule this month." : "");
+          (removedStale ? " Removed " + removedStale + " transaction" + (removedStale === 1 ? "" : "s") + " from the old schedule this month." : "") +
+          (relabeled ? " Updated the name/category on " + relabeled + " transaction" + (relabeled === 1 ? "" : "s") + "." : "") +
+          (repriced ? " Updated the amount on " + repriced + " transaction" + (repriced === 1 ? "" : "s") + " from this month on." : "");
       }
       endRecEdit();
     } else {
