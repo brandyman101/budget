@@ -2449,11 +2449,37 @@
     }
     return { total: total, left: left, right: right, ribbons: ribbons };
   }
+  function groupSankeyRows(rows) {
+    var recCats = recurringCats();
+    var spent = rows.reduce(function (s2, r) { return s2 + r.amt; }, 0);
+    var fixed = rows.filter(function (r) { return recCats[r.cat]; });
+    var rest = rows.filter(function (r) { return !recCats[r.cat]; });
+    var out = [], fixedParts = [];
+    if (fixed.length > 1) {
+      out.push({ cat: "Fixed", amt: fixed.reduce(function (s2, r) { return s2 + r.amt; }, 0) });
+      fixedParts = fixed;
+    } else {
+      out = out.concat(fixed);
+    }
+    var small = [];
+    rest.forEach(function (r, i) {
+      if (i >= 6) small.push(r);
+      else out.push(r);
+    });
+    if (small.length > 1) {
+      out.push({ cat: "Everything else", amt: small.reduce(function (s2, r) { return s2 + r.amt; }, 0) });
+    } else {
+      out = out.concat(small);
+    }
+    return { rows: out, fixedParts: fixedParts, smallParts: small.length > 1 ? small : [] };
+  }
   function renderSankey(rows, income) {
+    var grouped = groupSankeyRows(rows);
+    rows = grouped.rows;
     var layout = sankeyLayout(income, rows);
     var el = $("sankeyBody");
     if (!layout || income <= 0) { el.innerHTML = ""; return; }
-    var H = Math.max(240, layout.right.length * 42);
+    var H = Math.max(280, layout.right.length * 54);
     var top = 8, usable = H - top * 2;
     var lx = 92, rx = 248, w = 12;
     function Y(frac) { return top + frac * usable; }
@@ -2461,6 +2487,8 @@
       if (name === "Income") return "var(--green)";
       if (name === "Saved") return "var(--green)";
       if (name === "From savings") return "var(--red)";
+      if (name === "Fixed") return "#64748b";
+      if (name === "Everything else") return "#b6bec9";
       return catColor(name, i);
     }
     var ribbons = layout.ribbons.map(function (r, i) {
@@ -2481,16 +2509,31 @@
         '<text x="' + (lx - 8) + '" y="' + (y + h / 2 + 8).toFixed(1) + '" text-anchor="end" class="sankey-lab">' +
         money(n.amt) + "</text>";
     }).join("");
+    var labelYs = layout.right.map(function (n) { return Y(n.y) + Math.max(2, n.h * usable) / 2; });
+    for (var li2 = 1; li2 < labelYs.length; li2++) {
+      if (labelYs[li2] < labelYs[li2 - 1] + 17) labelYs[li2] = labelYs[li2 - 1] + 17;
+    }
     var rightNodes = layout.right.map(function (n, i) {
       var y = Y(n.y), h = Math.max(2, n.h * usable);
       return '<rect x="' + rx + '" y="' + y.toFixed(1) + '" width="' + w + '" height="' + h.toFixed(1) +
         '" fill="' + nodeColor(n.name, i) + '" rx="3"/>' +
-        '<text x="' + (rx + w + 8) + '" y="' + (y + h / 2).toFixed(1) + '" class="sankey-lab">' +
+        '<text x="' + (rx + w + 8) + '" y="' + labelYs[i].toFixed(1) + '" class="sankey-lab">' +
         esc(n.name) + " " + money(n.amt) + "</text>";
     }).join("");
+    var foot = "";
+    if (grouped.fixedParts.length) {
+      foot += '<p class="hint">Fixed = ' + grouped.fixedParts.map(function (r) {
+        return esc(r.cat) + " " + money(r.amt);
+      }).join(" · ") + "</p>";
+    }
+    if (grouped.smallParts.length) {
+      foot += '<p class="hint">Everything else = ' + grouped.smallParts.map(function (r) {
+        return esc(r.cat) + " " + money(r.amt);
+      }).join(" · ") + "</p>";
+    }
     el.innerHTML = '<h3 style="margin:16px 0 4px">Where the money went</h3>' +
       '<svg viewBox="0 0 400 ' + H + '" style="width:100%;height:auto" role="img" aria-label="Income flow diagram">' +
-      ribbons + leftNodes + rightNodes + "</svg>";
+      ribbons + leftNodes + rightNodes + "</svg>" + foot;
   }
   function renderTrip() {
     var trip = selectedTrip();
