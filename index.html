@@ -2715,7 +2715,17 @@
       return;
     }
     var unusedCredits = 0, unusedAmt = 0;
-    var rows = profiles.map(function (p) {
+    // Amex Gold first, Discover right under it, then the rest A–Z.
+    var ordered = profiles.slice().sort(function (a, b) {
+      function rank(p) {
+        var n = p.card.toLowerCase();
+        if (n.indexOf("amex") !== -1 || n.indexOf("american express") !== -1) return 0;
+        if (n.indexOf("discover") !== -1) return 1;
+        return 2;
+      }
+      return rank(a) - rank(b) || a.card.localeCompare(b.card);
+    });
+    var rows = ordered.map(function (p) {
       var creditsHtml = (p.credits || []).map(function (c) {
         var used = rwCreditUsed(p, c, todayStr);
         var left = c.amount - used;
