@@ -424,7 +424,7 @@
       <div class="form-row">
         <div><label for="rwCreditAmt">Amount $</label><input id="rwCreditAmt" type="number" step="0.01" min="0" placeholder="10"></div>
         <div><label for="rwCreditPeriod">Resets</label>
-          <select id="rwCreditPeriod"><option value="monthly">Monthly</option><option value="annual">Yearly</option></select></div>
+          <select id="rwCreditPeriod"><option value="monthly">Monthly</option><option value="semiannual">Twice a year (Jan–Jun / Jul–Dec)</option><option value="annual">Yearly</option></select></div>
         <div><label for="rwCreditMatch">Credit appears as (keyword)</label><input id="rwCreditMatch" placeholder="DINING CREDIT"></div>
       </div>
       <button id="rwAddCredit" type="button">Add credit</button>
@@ -2586,9 +2586,9 @@
   var RW_PRESETS = {
     amexgold: { card: "Amex Gold", unit: "points", base: 1, catRates: { Dining: 4, Groceries: 4, Travel: 3 },
       credits: [
-        { name: "Dining credit", amount: 10, period: "monthly", match: "DINING CREDIT" },
-        { name: "Uber Cash", amount: 10, period: "monthly", match: "UBER" },
-        { name: "Resy credit", amount: 50, period: "annual", match: "RESY" },
+        { name: "Dining credit", amount: 10, period: "monthly", match: "DINING CREDIT", note: "Grubhub (incl. Seamless) qualifies" },
+        { name: "Uber Cash", amount: 10, period: "monthly", match: "UBER", auto: true, note: "Automatic $10 in your Uber account each month — just spend it" },
+        { name: "Resy credit", amount: 50, period: "semiannual", match: "RESY", note: "$50 Jan–Jun + $50 Jul–Dec; restaurant must show “Qualifies for Resy Credit” on Resy", link: "https://www.nextcard.com/tools/resy-map", linkText: "Covered Resy restaurants" },
         { name: "Dunkin credit", amount: 7, period: "monthly", match: "DUNKIN" }
       ] },
     discover: { card: "Discover", unit: "cashback", base: 1, catRates: {}, credits: [] },
@@ -2615,11 +2615,14 @@
   }
   function rwCreditUsed(profile, credit, todayStr) {
     var prefix = credit.period === "annual" ? todayStr.slice(0, 4) : todayStr.slice(0, 7);
+    var halfStart = todayStr.slice(0, 4) + (parseInt(todayStr.slice(5, 7), 10) <= 6 ? "-01" : "-07");
     var kw = (credit.match || credit.name || "").toLowerCase();
     var used = 0;
     state.txs.forEach(function (tx) {
       if (tx.type !== "income" || !tx.card) return;
-      if (tx.date.slice(0, prefix.length) !== prefix) return;
+      if (credit.period === "semiannual") {
+        if (tx.date.slice(0, 7) < halfStart || tx.date.slice(0, 4) !== todayStr.slice(0, 4)) return;
+      } else if (tx.date.slice(0, prefix.length) !== prefix) return;
       if (tx.card.toLowerCase().indexOf(profile.card.toLowerCase()) === -1) return;
       if ((tx.note || "").toLowerCase().indexOf(kw) !== -1) used += tx.amount;
     });
@@ -2662,13 +2665,17 @@
       var creditsHtml = (p.credits || []).map(function (c) {
         var used = rwCreditUsed(p, c, todayStr);
         var left = c.amount - used;
-        var late = c.period === "monthly" && parseInt(todayStr.slice(8, 10), 10) >= 20;
-        if (left > 0.005) { unusedCredits++; unusedAmt += left; }
+        var monthNum = parseInt(todayStr.slice(5, 7), 10);
+        var late = (c.period === "monthly" && parseInt(todayStr.slice(8, 10), 10) >= 20) ||
+          (c.period === "semiannual" && (monthNum === 6 || monthNum === 12) && parseInt(todayStr.slice(8, 10), 10) >= 20);
+        if (left > 0.005 && !c.auto) { unusedCredits++; unusedAmt += left; }
         return '<div class="donut-row"><span class="donut-cat">' +
-          (left <= 0.005 ? "✅ " : (late ? "⚠️ " : "• ")) + esc(c.name) +
-          ' <span class="hint" style="margin:0">(' + (c.period === "annual" ? "yearly" : "monthly") + ")</span></span>" +
-          '<span class="donut-amt">' + money(used) + " / " + money(c.amount) + "</span>" +
-          '<button type="button" class="icon-btn" data-del-credit="' + esc(String(p.id)) + ":" + esc(String(c.id)) + '" aria-label="Delete credit">×</button></div>';
+          (c.auto ? "✅ " : (left <= 0.005 ? "✅ " : (late ? "⚠️ " : "• "))) + esc(c.name) +
+          ' <span class="hint" style="margin:0">(' + (c.period === "annual" ? "yearly" : (c.period === "semiannual" ? (monthNum <= 6 ? "Jan–Jun" : "Jul–Dec") : "monthly")) + ")</span></span>" +
+          '<span class="donut-amt">' + (c.auto ? money(c.amount) + " auto" : money(used) + " / " + money(c.amount)) + "</span>" +
+          '<button type="button" class="icon-btn" data-del-credit="' + esc(String(p.id)) + ":" + esc(String(c.id)) + '" aria-label="Delete credit">×</button></div>' +
+          ((c.note || c.link) ? '<p class="hint" style="margin:0 0 6px 18px">' + esc(c.note || "") +
+            (c.link ? ' <a href="' + esc(c.link) + '" target="_blank" rel="noopener">' + esc(c.linkText || "Details") + "</a>" : "") + "</p>" : "");
       }).join("");
       return '<div style="margin-bottom:10px"><div class="donut-row"><span class="donut-cat"><strong>' + esc(p.card) + "</strong></span>" +
         '<button type="button" class="icon-btn" data-del-rw="' + esc(String(p.id)) + '" aria-label="Delete card">×</button></div>' +
@@ -4466,7 +4473,7 @@
     profile.card = name;
     if (!existing && preset && preset.card.toLowerCase() === name.toLowerCase()) {
       profile.credits = preset.credits.map(function (c, i) {
-        return { id: Date.now() + i, name: c.name, amount: c.amount, period: c.period, match: c.match };
+        return { id: Date.now() + i, name: c.name, amount: c.amount, period: c.period, match: c.match, note: c.note || "", link: c.link || "", linkText: c.linkText || "", auto: !!c.auto };
       });
     }
     profile.updatedAt = Date.now();
