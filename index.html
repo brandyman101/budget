@@ -424,8 +424,12 @@
       <div class="form-row">
         <div><label for="rwCreditAmt">Amount $</label><input id="rwCreditAmt" type="number" step="0.01" min="0" placeholder="10"></div>
         <div><label for="rwCreditPeriod">Resets</label>
-          <select id="rwCreditPeriod"><option value="monthly">Monthly</option><option value="semiannual">Twice a year (Jan–Jun / Jul–Dec)</option><option value="annual">Yearly</option></select></div>
+          <select id="rwCreditPeriod"><option value="monthly">Monthly</option><option value="quarterly">Quarterly (rotating categories)</option><option value="semiannual">Twice a year (Jan–Jun / Jul–Dec)</option><option value="annual">Yearly</option></select></div>
         <div><label for="rwCreditMatch">Credit appears as (keyword)</label><input id="rwCreditMatch" placeholder="DINING CREDIT"></div>
+      </div>
+      <div class="form-row">
+        <div><label for="rwCreditCats">Or counts spending in categories (comma separated, for rotating 5%)</label>
+          <input id="rwCreditCats" placeholder="Groceries, Gas"></div>
       </div>
       <button id="rwAddCredit" type="button">Add credit</button>
       <p class="hint">A credit counts as used when a matching credit posting lands on that card. ⚠️ means the month is almost over and it's still unused.</p>
@@ -2591,7 +2595,11 @@
         { name: "Resy credit", amount: 50, period: "semiannual", match: "RESY", note: "$50 Jan–Jun + $50 Jul–Dec; restaurant must show “Qualifies for Resy Credit” on Resy", link: "https://www.nextcard.com/tools/resy-map", linkText: "Covered Resy restaurants" },
         { name: "Dunkin credit", amount: 7, period: "monthly", match: "DUNKIN" }
       ] },
-    discover: { card: "Discover", unit: "cashback", base: 1, catRates: {}, credits: [] },
+    discover: { card: "Discover", unit: "cashback", base: 1, catRates: {}, credits: [
+      { name: "5% rotating: Grocery, Home Improvement, Department Stores", amount: 1500, period: "quarterly", match: "", cats: ["Groceries"],
+        note: "Q1 2027 (Jan–Mar) · activate in the Discover app first — not retroactive · 5% on first $1,500 combined · grocery excludes Walmart/Target. Each quarter: delete this and add the new categories below.",
+        link: "https://www.discover.com/credit-cards/cash-back.html", linkText: "Discover 5% calendar" }
+    ] },
     freedomunlimited: { card: "Chase Freedom Unlimited", unit: "cashback", base: 1.5, catRates: { Dining: 3 }, credits: [] },
     quicksilver: { card: "Capital One Quicksilver", unit: "cashback", base: 1.5, catRates: {}, credits: [] },
     bofacustom: { card: "BofA Customized Cash", unit: "cashback", base: 1, catRates: { Groceries: 2 }, credits: [] }
@@ -2616,15 +2624,22 @@
   function rwCreditUsed(profile, credit, todayStr) {
     var prefix = credit.period === "annual" ? todayStr.slice(0, 4) : todayStr.slice(0, 7);
     var halfStart = todayStr.slice(0, 4) + (parseInt(todayStr.slice(5, 7), 10) <= 6 ? "-01" : "-07");
+    var qStartMonth = Math.floor((parseInt(todayStr.slice(5, 7), 10) - 1) / 3) * 3 + 1;
+    var qStart = todayStr.slice(0, 4) + "-" + String(qStartMonth).padStart(2, "0");
     var kw = (credit.match || credit.name || "").toLowerCase();
     var used = 0;
+    var catsMode = credit.cats && credit.cats.length;
     state.txs.forEach(function (tx) {
-      if (tx.type !== "income" || !tx.card) return;
-      if (credit.period === "semiannual") {
+      if (!tx.card) return;
+      if (catsMode ? tx.type !== "expense" : tx.type !== "income") return;
+      if (credit.period === "quarterly") {
+        if (tx.date.slice(0, 7) < qStart || tx.date.slice(0, 4) !== todayStr.slice(0, 4)) return;
+      } else if (credit.period === "semiannual") {
         if (tx.date.slice(0, 7) < halfStart || tx.date.slice(0, 4) !== todayStr.slice(0, 4)) return;
       } else if (tx.date.slice(0, prefix.length) !== prefix) return;
       if (tx.card.toLowerCase().indexOf(profile.card.toLowerCase()) === -1) return;
-      if ((tx.note || "").toLowerCase().indexOf(kw) !== -1) used += tx.amount;
+      if (catsMode ? credit.cats.indexOf(tx.category) !== -1
+                   : (tx.note || "").toLowerCase().indexOf(kw) !== -1) used += tx.amount;
     });
     return Math.min(used, credit.amount);
   }
@@ -2667,12 +2682,13 @@
         var left = c.amount - used;
         var monthNum = parseInt(todayStr.slice(5, 7), 10);
         var late = (c.period === "monthly" && parseInt(todayStr.slice(8, 10), 10) >= 20) ||
+          (c.period === "quarterly" && monthNum % 3 === 0 && parseInt(todayStr.slice(8, 10), 10) >= 20) ||
           (c.period === "semiannual" && (monthNum === 6 || monthNum === 12) && parseInt(todayStr.slice(8, 10), 10) >= 20);
-        if (left > 0.005 && !c.auto) { unusedCredits++; unusedAmt += left; }
+        if (left > 0.005 && !c.auto && !(c.cats && c.cats.length)) { unusedCredits++; unusedAmt += left; }
         return '<div class="donut-row"><span class="donut-cat">' +
           (c.auto ? "✅ " : (left <= 0.005 ? "✅ " : (late ? "⚠️ " : "• "))) + esc(c.name) +
-          ' <span class="hint" style="margin:0">(' + (c.period === "annual" ? "yearly" : (c.period === "semiannual" ? (monthNum <= 6 ? "Jan–Jun" : "Jul–Dec") : "monthly")) + ")</span></span>" +
-          '<span class="donut-amt">' + (c.auto ? money(c.amount) + " auto" : money(used) + " / " + money(c.amount)) + "</span>" +
+          ' <span class="hint" style="margin:0">(' + (c.period === "annual" ? "yearly" : (c.period === "semiannual" ? (monthNum <= 6 ? "Jan–Jun" : "Jul–Dec") : (c.period === "quarterly" ? "Q" + (Math.floor((monthNum - 1) / 3) + 1) : "monthly"))) + ")</span></span>" +
+          '<span class="donut-amt">' + (c.auto ? money(c.amount) + " auto" : money(used) + " / " + money(c.amount) + ((c.cats && c.cats.length) ? " spent" : "")) + "</span>" +
           '<button type="button" class="icon-btn" data-del-credit="' + esc(String(p.id)) + ":" + esc(String(c.id)) + '" aria-label="Delete credit">×</button></div>' +
           ((c.note || c.link) ? '<p class="hint" style="margin:0 0 6px 18px">' + esc(c.note || "") +
             (c.link ? ' <a href="' + esc(c.link) + '" target="_blank" rel="noopener">' + esc(c.linkText || "Details") + "</a>" : "") + "</p>" : "");
@@ -4473,7 +4489,7 @@
     profile.card = name;
     if (!existing && preset && preset.card.toLowerCase() === name.toLowerCase()) {
       profile.credits = preset.credits.map(function (c, i) {
-        return { id: Date.now() + i, name: c.name, amount: c.amount, period: c.period, match: c.match, note: c.note || "", link: c.link || "", linkText: c.linkText || "", auto: !!c.auto };
+        return { id: Date.now() + i, name: c.name, amount: c.amount, period: c.period, match: c.match, note: c.note || "", link: c.link || "", linkText: c.linkText || "", auto: !!c.auto, cats: c.cats || [] };
       });
     }
     profile.updatedAt = Date.now();
@@ -4492,10 +4508,11 @@
     p.credits.push({
       id: Date.now(), name: name, amount: amt,
       period: $("rwCreditPeriod").value,
-      match: $("rwCreditMatch").value.trim() || name
+      match: $("rwCreditMatch").value.trim() || name,
+      cats: $("rwCreditCats").value.split(",").map(function (c) { return c.trim(); }).filter(Boolean)
     });
     p.updatedAt = Date.now();
-    $("rwCreditName").value = ""; $("rwCreditAmt").value = ""; $("rwCreditMatch").value = "";
+    $("rwCreditName").value = ""; $("rwCreditAmt").value = ""; $("rwCreditMatch").value = ""; $("rwCreditCats").value = "";
     save(); renderRewards();
   });
   renderCategories();
