@@ -699,6 +699,7 @@
         <select id="txCardFilter" style="flex:1"></select>
       </div>
       <div class="cat-tabs" id="txCatTabs" style="display:none"></div>
+      <div id="txTotals"></div>
       <div id="txList"></div>
     </details>
   </div>
@@ -2106,7 +2107,30 @@
   // Transaction list, shared by both views. When isVac is true this is the
   // trip list (the move button sends a transaction back to monthly);
   // otherwise the monthly list (the move button sends it to the trip).
+  function renderTxTotals(list) {
+    var el = $("txTotals");
+    var byCat = {}, byCard = {}, total = 0;
+    list.forEach(function (t) {
+      if (t.type !== "expense") return;
+      byCat[t.category] = (byCat[t.category] || 0) + t.amount;
+      var card = t.card || "No card";
+      byCard[card] = (byCard[card] || 0) + t.amount;
+      total += t.amount;
+    });
+    if (!total) { el.innerHTML = ""; return; }
+    function rows(obj) {
+      return Object.keys(obj).sort(function (a, b) { return obj[b] - obj[a]; }).map(function (k) {
+        return '<div class="donut-row"><span class="donut-cat">' + esc(k) + '</span>' +
+          '<span class="donut-amt">' + money(obj[k]) + "</span></div>";
+      }).join("");
+    }
+    el.innerHTML = '<div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:10px">' +
+      '<div style="flex:1;min-width:150px"><h3 style="margin:0 0 6px">By category</h3>' + rows(byCat) + "</div>" +
+      '<div style="flex:1;min-width:150px"><h3 style="margin:0 0 6px">By card</h3>' + rows(byCard) + "</div></div>" +
+      '<p class="hint">Total spent shown: ' + money(total) + " (follows the card/category filters above)</p>";
+  }
   function renderTxList(list, isVac, emptyMsg) {
+    renderTxTotals(list);
     if (!list.length) {
       txList.innerHTML = '<p class="empty">' + (emptyMsg || (isVac ? "No trip transactions yet." : "No transactions this month yet.")) + "</p>";
       return;
