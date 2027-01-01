@@ -433,6 +433,14 @@
       </div>
       <button id="rwAddCredit" type="button">Add credit</button>
       <p class="hint">A credit counts as used when a matching credit posting lands on that card. ⚠️ means the month is almost over and it's still unused.</p>
+      <h3 style="margin:14px 0 6px">Merge duplicate cards</h3>
+      <div class="form-row">
+        <div><label for="mergeFrom">Rename this card…</label><select id="mergeFrom"></select></div>
+        <div><label for="mergeTo">…to this card</label><select id="mergeTo"></select></div>
+        <div style="align-self:end"><button id="mergeCards" type="button">Merge</button></div>
+      </div>
+      <p class="hint">For when bank sync names a card differently than you did (e.g. “Amex Gold” vs “American Express Gold Card (3002)”). Every transaction with the first name gets the second, so filters and credits see one card. Merge the short name into the bank-sync name — future fetches use that one.</p>
+      <p class="hint" id="mergeStatus"></p>
     </details>
   </div>
 
@@ -2664,6 +2672,13 @@
     $("rwCardList").innerHTML = cardNames().map(function (c) {
       return '<option value="' + esc(c) + '">';
     }).join("");
+    ["mergeFrom", "mergeTo"].forEach(function (id) {
+      var sel = $(id), prev = sel.value;
+      sel.innerHTML = cardNames().map(function (c) {
+        return '<option value="' + esc(c) + '">' + esc(c) + "</option>";
+      }).join("");
+      if (prev) sel.value = prev;
+    });
     var picker = $("rwCreditCard"), prevPick = picker.value;
     picker.innerHTML = profiles.map(function (p) {
       return '<option value="' + esc(String(p.id)) + '">' + esc(p.card) + "</option>";
@@ -4472,6 +4487,23 @@
   // init
   txDateEl.value = localToday();
 
+
+  $("mergeCards").addEventListener("click", function () {
+    var from = $("mergeFrom").value, to = $("mergeTo").value;
+    if (!from || !to || from === to) {
+      $("mergeStatus").textContent = "Pick two different cards.";
+      return;
+    }
+    var n = 0;
+    state.txs.forEach(function (tx) {
+      if (tx.card === from) { tx.card = to; tx.updatedAt = Date.now(); n++; }
+    });
+    (state.cardRewards || []).forEach(function (p) {
+      if (p.card === from) { p.card = to; p.updatedAt = Date.now(); }
+    });
+    $("mergeStatus").textContent = "Merged: " + n + " transaction(s) moved from “" + from + "” to “" + to + "”.";
+    save(); render();
+  });
   $("rwPreset").addEventListener("change", function () {
     var preset = RW_PRESETS[this.value];
     if (!preset) return;
