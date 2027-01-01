@@ -394,6 +394,44 @@
     </details>
   </div>
 
+  <div class="card" id="rewardsCard" style="display:none">
+    <details id="rewardsDetails" class="section-details">
+      <summary><h2>🎁 Statement credits <span class="hint" id="rewardsSummaryExtra" style="margin:0"></span></h2></summary>
+      <div id="rewardsBody"></div>
+      <h3 style="margin:14px 0 6px">Add a card</h3>
+      <div class="form-row">
+        <div><label for="rwCard">Card name (as it appears on transactions)</label>
+          <input id="rwCard" list="rwCardList" placeholder="e.g. Amex Gold"><datalist id="rwCardList"></datalist></div>
+      </div>
+      <div class="form-row">
+        <div><label for="rwPreset">Or start from a preset</label>
+          <select id="rwPreset">
+            <option value="">Choose…</option>
+            <option value="amexgold">Amex Gold</option>
+            <option value="discover">Discover it</option>
+            <option value="freedomunlimited">Chase Freedom Unlimited</option>
+            <option value="quicksilver">Capital One Quicksilver</option>
+            <option value="bofacustom">BofA Customized Cash</option>
+          </select></div>
+        <div style="align-self:end"><button id="rwSave" type="button">Save card</button></div>
+      </div>
+      <h3 style="margin:14px 0 6px">Statement credits</h3>
+      <div id="rwCreditsList"></div>
+      <div class="form-row">
+        <div><label for="rwCreditCard">Card</label><select id="rwCreditCard"></select></div>
+        <div><label for="rwCreditName">Credit name</label><input id="rwCreditName" placeholder="Dining credit"></div>
+      </div>
+      <div class="form-row">
+        <div><label for="rwCreditAmt">Amount $</label><input id="rwCreditAmt" type="number" step="0.01" min="0" placeholder="10"></div>
+        <div><label for="rwCreditPeriod">Resets</label>
+          <select id="rwCreditPeriod"><option value="monthly">Monthly</option><option value="annual">Yearly</option></select></div>
+        <div><label for="rwCreditMatch">Credit appears as (keyword)</label><input id="rwCreditMatch" placeholder="DINING CREDIT"></div>
+      </div>
+      <button id="rwAddCredit" type="button">Add credit</button>
+      <p class="hint">A credit counts as used when a matching credit posting lands on that card. ⚠️ means the month is almost over and it's still unused.</p>
+    </details>
+  </div>
+
   <div class="card">
     <div class="month-nav" id="monthNav">
       <button id="prevMonth" aria-label="Previous month">‹ Prev</button>
@@ -803,6 +841,7 @@
   }
   setupCollapsible("recurringDetails", "recurringOpen", false);
   setupCollapsible("billsDetails", "billsOpen", false);
+  setupCollapsible("rewardsDetails", "rewardsOpen", false);
   (function () {
     var sel = document.getElementById("billsSort");
     if (!sel) return;
@@ -908,9 +947,9 @@
   // are kept (the list stays tiny) and travel with the sync payload so
   // every device honors them.
   function normalizeDeleted(del) {
-    var out = { txs: [], recurring: [], pool: [], paychecks: [], trips: [], rules: [], accounts: [] };
+    var out = { txs: [], recurring: [], pool: [], paychecks: [], trips: [], rules: [], accounts: [], cardRewards: [] };
     if (del) {
-      ["txs", "recurring", "pool", "paychecks", "trips", "rules", "accounts"].forEach(function (kind) {
+      ["txs", "recurring", "pool", "paychecks", "trips", "rules", "accounts", "cardRewards"].forEach(function (kind) {
         (del[kind] || []).forEach(function (id) {
           var s = String(id);
           if (out[kind].indexOf(s) === -1) out[kind].push(s);
@@ -946,6 +985,7 @@
         d.deleted = normalizeDeleted(d.deleted);
         d.rules = Array.isArray(d.rules) ? d.rules.filter(function (r) { return r && r.match && r.category; }) : [];
         d.billIgnores = Array.isArray(d.billIgnores) ? d.billIgnores : [];
+        d.cardRewards = Array.isArray(d.cardRewards) ? d.cardRewards : [];
         d.accounts = Array.isArray(d.accounts) ? d.accounts.filter(function (a) { return a && a.name; }) : [];
         d.netWorthHistory = Array.isArray(d.netWorthHistory) ? d.netWorthHistory : [];
         d.rolloverCats = (d.rolloverCats && typeof d.rolloverCats === "object") ? d.rolloverCats : {};
@@ -962,7 +1002,7 @@
         return d;
       }
     } catch (e) { /* corrupted storage: start fresh */ }
-    return { txs: [], categories: DEFAULT_CATS.slice(), budgets: {}, sync: {}, recurring: [], paychecks: [], taxRate: 0, catBuckets: {}, splitTargets: { needs: 50, wants: 30, savings: 20 }, deleted: { txs: [], recurring: [], pool: [], paychecks: [], trips: [], rules: [], accounts: [] }, vacation: { name: "Aruba", budget: 0, pool: [] }, trips: [{ id: "trip-1", name: "Aruba", budget: 0, pool: [], updatedAt: 0 }], rules: [], billIgnores: [], accounts: [], netWorthHistory: [], rolloverCats: {} };
+    return { txs: [], categories: DEFAULT_CATS.slice(), budgets: {}, sync: {}, recurring: [], paychecks: [], taxRate: 0, catBuckets: {}, splitTargets: { needs: 50, wants: 30, savings: 20 }, deleted: { txs: [], recurring: [], pool: [], paychecks: [], trips: [], rules: [], accounts: [], cardRewards: [] }, vacation: { name: "Aruba", budget: 0, pool: [] }, trips: [{ id: "trip-1", name: "Aruba", budget: 0, pool: [], updatedAt: 0 }], rules: [], billIgnores: [], accounts: [], netWorthHistory: [], rolloverCats: {}, cardRewards: [] };
   }
   // Trip fund: { name, budget, pool: [{id, amount, date}] }. Saved data
   // from before this feature has no vacation field; default the trip to
@@ -1869,7 +1909,7 @@
     $("netWorthCard").style.display = nw ? "" : "none";
     insightsCard.style.display = (vac || cf || pay || nw) ? "none" : "";
     splitCard.style.display = (vac || cf || pay || nw) ? "none" : "";
-    if (vac || cf || pay || nw) $("billsCard").style.display = "none";
+    if (vac || cf || pay || nw) { $("billsCard").style.display = "none"; $("rewardsCard").style.display = "none"; }
     recurringCard.style.display = (vac || cf || pay || nw) ? "none" : "";
     budgetsCard.style.display = (vac || cf || pay || nw) ? "none" : "";
     chartCard.style.display = (vac || cf || pay || nw) ? "none" : "";
@@ -2023,6 +2063,7 @@
     renderRecurring();
     renderInsights();
     renderBills();
+    renderRewards();
     animateBars();
   }
 
@@ -2534,6 +2575,128 @@
     el.innerHTML = '<h3 style="margin:16px 0 4px">Where the money went</h3>' +
       '<svg viewBox="0 0 400 ' + H + '" style="width:100%;height:auto" role="img" aria-label="Income flow diagram">' +
       ribbons + leftNodes + rightNodes + "</svg>" + foot;
+  }
+
+  // ---- Card rewards + statement credits (2026-01-01) ----
+  // Profiles are entered by hand (SimpleFIN carries no rewards data):
+  // {id, card, unit: "points"|"cashback", base, catRates: {cat: rate},
+  //  credits: [{id, name, amount, period, match}], updatedAt}.
+  // A transaction belongs to a profile when its card tag contains the
+  // profile's card name (case-insensitive).
+  var RW_PRESETS = {
+    amexgold: { card: "Amex Gold", unit: "points", base: 1, catRates: { Dining: 4, Groceries: 4, Travel: 3 },
+      credits: [
+        { name: "Dining credit", amount: 10, period: "monthly", match: "DINING CREDIT" },
+        { name: "Uber Cash", amount: 10, period: "monthly", match: "UBER" },
+        { name: "Resy credit", amount: 50, period: "annual", match: "RESY" },
+        { name: "Dunkin credit", amount: 7, period: "monthly", match: "DUNKIN" }
+      ] },
+    discover: { card: "Discover", unit: "cashback", base: 1, catRates: {}, credits: [] },
+    freedomunlimited: { card: "Chase Freedom Unlimited", unit: "cashback", base: 1.5, catRates: { Dining: 3 }, credits: [] },
+    quicksilver: { card: "Capital One Quicksilver", unit: "cashback", base: 1.5, catRates: {}, credits: [] },
+    bofacustom: { card: "BofA Customized Cash", unit: "cashback", base: 1, catRates: { Groceries: 2 }, credits: [] }
+  };
+  function rwRate(profile, category) {
+    var r = profile.catRates && profile.catRates[category];
+    return (typeof r === "number" && r >= 0) ? r : (profile.base || 0);
+  }
+  function rwEarned(profile, txs) {
+    var total = 0;
+    txs.forEach(function (tx) {
+      if (tx.type !== "expense" || !tx.card) return;
+      if (tx.card.toLowerCase().indexOf(profile.card.toLowerCase()) === -1) return;
+      var v = tx.amount * rwRate(profile, tx.category);
+      total += profile.unit === "cashback" ? v / 100 : v;
+    });
+    return total;
+  }
+  function rwFmt(profile, v) {
+    return profile.unit === "cashback" ? money(v) : Math.round(v).toLocaleString() + " pts";
+  }
+  function rwCreditUsed(profile, credit, todayStr) {
+    var prefix = credit.period === "annual" ? todayStr.slice(0, 4) : todayStr.slice(0, 7);
+    var kw = (credit.match || credit.name || "").toLowerCase();
+    var used = 0;
+    state.txs.forEach(function (tx) {
+      if (tx.type !== "income" || !tx.card) return;
+      if (tx.date.slice(0, prefix.length) !== prefix) return;
+      if (tx.card.toLowerCase().indexOf(profile.card.toLowerCase()) === -1) return;
+      if ((tx.note || "").toLowerCase().indexOf(kw) !== -1) used += tx.amount;
+    });
+    return Math.min(used, credit.amount);
+  }
+  function parseCatRates(text) {
+    var out = {};
+    String(text || "").split(",").forEach(function (part) {
+      var m = part.trim().match(/^(.+?)\s+([\d.]+)$/);
+      if (m) out[m[1].trim()] = parseFloat(m[2]);
+    });
+    return out;
+  }
+  function renderRewards() {
+    var card = $("rewardsCard");
+    if (!card) return;
+    if (viewMode !== "monthly") { card.style.display = "none"; return; }
+    card.style.display = "";
+    var profiles = state.cardRewards || [];
+    var todayStr = localToday();
+    var monthTxs = txsInMonth(viewYear, viewMonth);
+    var yearTxs = state.txs.filter(function (t) { return t.date.slice(0, 4) === String(viewYear); });
+    // Card-name suggestions + credit card picker
+    $("rwCardList").innerHTML = cardNames().map(function (c) {
+      return '<option value="' + esc(c) + '">';
+    }).join("");
+    var picker = $("rwCreditCard"), prevPick = picker.value;
+    picker.innerHTML = profiles.map(function (p) {
+      return '<option value="' + esc(String(p.id)) + '">' + esc(p.card) + "</option>";
+    }).join("");
+    if (prevPick) picker.value = prevPick;
+    if (!profiles.length) {
+      $("rewardsSummaryExtra").textContent = "· set up your cards";
+      $("rewardsBody").innerHTML = '<p class="empty">Add a card below (or pick a preset) and this tracks which statement credits are still unused.</p>';
+      $("rwCreditsList").innerHTML = "";
+      return;
+    }
+    var unusedCredits = 0, unusedAmt = 0;
+    var rows = profiles.map(function (p) {
+      var creditsHtml = (p.credits || []).map(function (c) {
+        var used = rwCreditUsed(p, c, todayStr);
+        var left = c.amount - used;
+        var late = c.period === "monthly" && parseInt(todayStr.slice(8, 10), 10) >= 20;
+        if (left > 0.005) { unusedCredits++; unusedAmt += left; }
+        return '<div class="donut-row"><span class="donut-cat">' +
+          (left <= 0.005 ? "✅ " : (late ? "⚠️ " : "• ")) + esc(c.name) +
+          ' <span class="hint" style="margin:0">(' + (c.period === "annual" ? "yearly" : "monthly") + ")</span></span>" +
+          '<span class="donut-amt">' + money(used) + " / " + money(c.amount) + "</span>" +
+          '<button type="button" class="icon-btn" data-del-credit="' + esc(String(p.id)) + ":" + esc(String(c.id)) + '" aria-label="Delete credit">×</button></div>';
+      }).join("");
+      return '<div style="margin-bottom:10px"><div class="donut-row"><span class="donut-cat"><strong>' + esc(p.card) + "</strong></span>" +
+        '<button type="button" class="icon-btn" data-del-rw="' + esc(String(p.id)) + '" aria-label="Delete card">×</button></div>' +
+        (creditsHtml || '<p class="hint">No credits yet — add one below.</p>') + "</div>";
+    }).join("");
+    $("rewardsBody").innerHTML = rows;
+    $("rewardsSummaryExtra").textContent = unusedCredits
+      ? "· " + money(unusedAmt) + " unused"
+      : "· all used ✅";
+    $("rwCreditsList").innerHTML = "";
+    $("rewardsBody").querySelectorAll("[data-del-rw]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var id = btn.getAttribute("data-del-rw");
+        state.cardRewards = (state.cardRewards || []).filter(function (p) { return String(p.id) !== id; });
+        tombstone("cardRewards", id);
+        save(); renderRewards();
+      });
+    });
+    $("rewardsBody").querySelectorAll("[data-del-credit]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var parts = btn.getAttribute("data-del-credit").split(":");
+        var p = (state.cardRewards || []).filter(function (x) { return String(x.id) === parts[0]; })[0];
+        if (!p) return;
+        p.credits = (p.credits || []).filter(function (c) { return String(c.id) !== parts[1]; });
+        p.updatedAt = Date.now();
+        save(); renderRewards();
+      });
+    });
   }
   function renderTrip() {
     var trip = selectedTrip();
@@ -3090,6 +3253,7 @@
         normalizeTrips(state);
         state.rules = withoutDead(Array.isArray(d.rules) ? d.rules : [], "rules");
         state.billIgnores = Array.isArray(d.billIgnores) ? d.billIgnores : [];
+        state.cardRewards = Array.isArray(d.cardRewards) ? d.cardRewards : [];
         state.accounts = withoutDead(Array.isArray(d.accounts) ? d.accounts : [], "accounts");
         state.netWorthHistory = Array.isArray(d.netWorthHistory) ? d.netWorthHistory : [];
         state.rolloverCats = (d.rolloverCats && typeof d.rolloverCats === "object") ? d.rolloverCats : {};
@@ -3120,7 +3284,7 @@
     normalizeTrips(state);
     // vacation: legacy mirror of the first trip, for an older cached
     // version of the app syncing against the same data.
-    return { txs: state.txs, categories: state.categories, budgets: state.budgets, recurring: state.recurring, paychecks: state.paychecks || [], taxRate: state.taxRate || 0, catBuckets: state.catBuckets || {}, splitTargets: normalizeSplitTargets(state.splitTargets), deleted: normalizeDeleted(state.deleted), trips: state.trips, vacation: { name: state.trips[0].name, budget: state.trips[0].budget, pool: state.trips[0].pool }, rules: state.rules || [], billIgnores: state.billIgnores || [], accounts: state.accounts || [], netWorthHistory: state.netWorthHistory || [], rolloverCats: state.rolloverCats || {} };
+    return { txs: state.txs, categories: state.categories, budgets: state.budgets, recurring: state.recurring, paychecks: state.paychecks || [], taxRate: state.taxRate || 0, catBuckets: state.catBuckets || {}, splitTargets: normalizeSplitTargets(state.splitTargets), deleted: normalizeDeleted(state.deleted), trips: state.trips, vacation: { name: state.trips[0].name, budget: state.trips[0].budget, pool: state.trips[0].pool }, rules: state.rules || [], billIgnores: state.billIgnores || [], accounts: state.accounts || [], netWorthHistory: state.netWorthHistory || [], rolloverCats: state.rolloverCats || {}, cardRewards: state.cardRewards || [] };
   }
   // ---- end-to-end encryption for sync (2026-11-17) ----
   // With a passphrase set, the sync payload is encrypted on this device
@@ -3257,7 +3421,8 @@
         paychecks: ((state.deleted && state.deleted.paychecks) || []).concat((remote.data.deleted && remote.data.deleted.paychecks) || []),
         trips: ((state.deleted && state.deleted.trips) || []).concat((remote.data.deleted && remote.data.deleted.trips) || []),
         rules: ((state.deleted && state.deleted.rules) || []).concat((remote.data.deleted && remote.data.deleted.rules) || []),
-        accounts: ((state.deleted && state.deleted.accounts) || []).concat((remote.data.deleted && remote.data.deleted.accounts) || [])
+        accounts: ((state.deleted && state.deleted.accounts) || []).concat((remote.data.deleted && remote.data.deleted.accounts) || []),
+        cardRewards: ((state.deleted && state.deleted.cardRewards) || []).concat((remote.data.deleted && remote.data.deleted.cardRewards) || [])
       });
       var mine = state.txs.length, theirs = remote.data.txs.length;
       // Per-transaction last-write-wins: the copy with the newer
@@ -3287,6 +3452,13 @@
       });
       state.rules = withoutDead(Object.keys(ruleById).map(function (k) { return ruleById[k]; }), "rules");
       state.billIgnores = Array.from(new Set((state.billIgnores || []).concat(remote.data.billIgnores || [])));
+      var rwById = {};
+      (remote.data.cardRewards || []).forEach(function (r) { if (r && r.id) rwById[String(r.id)] = r; });
+      (state.cardRewards || []).forEach(function (r) {
+        var rr2 = rwById[String(r.id)];
+        if (!rr2 || (r.updatedAt || 0) >= (rr2.updatedAt || 0)) rwById[String(r.id)] = r;
+      });
+      state.cardRewards = withoutDead(Object.keys(rwById).map(function (k) { return rwById[k]; }), "cardRewards");
       // Accounts merge by id, newer stamp wins; history by month.
       var acctById = {};
       (remote.data.accounts || []).forEach(function (a) { if (a && a.id) acctById[String(a.id)] = a; });
@@ -4276,6 +4448,49 @@
 
   // init
   txDateEl.value = localToday();
+
+  $("rwPreset").addEventListener("change", function () {
+    var preset = RW_PRESETS[this.value];
+    if (!preset) return;
+    $("rwCard").value = preset.card;
+  });
+  $("rwSave").addEventListener("click", function () {
+    var name = $("rwCard").value.trim();
+    if (!name) { $("rwCard").focus(); return; }
+    state.cardRewards = state.cardRewards || [];
+    var existing = state.cardRewards.filter(function (p) {
+      return p.card.toLowerCase() === name.toLowerCase();
+    })[0];
+    var preset = RW_PRESETS[$("rwPreset").value];
+    var profile = existing || { id: Date.now(), credits: [] };
+    profile.card = name;
+    if (!existing && preset && preset.card.toLowerCase() === name.toLowerCase()) {
+      profile.credits = preset.credits.map(function (c, i) {
+        return { id: Date.now() + i, name: c.name, amount: c.amount, period: c.period, match: c.match };
+      });
+    }
+    profile.updatedAt = Date.now();
+    if (!existing) state.cardRewards.push(profile);
+    $("rwPreset").value = "";
+    save(); renderRewards();
+  });
+  $("rwAddCredit").addEventListener("click", function () {
+    var p = (state.cardRewards || []).filter(function (x) {
+      return String(x.id) === $("rwCreditCard").value;
+    })[0];
+    var name = $("rwCreditName").value.trim();
+    var amt = parseFloat($("rwCreditAmt").value);
+    if (!p || !name || !(amt > 0)) return;
+    p.credits = p.credits || [];
+    p.credits.push({
+      id: Date.now(), name: name, amount: amt,
+      period: $("rwCreditPeriod").value,
+      match: $("rwCreditMatch").value.trim() || name
+    });
+    p.updatedAt = Date.now();
+    $("rwCreditName").value = ""; $("rwCreditAmt").value = ""; $("rwCreditMatch").value = "";
+    save(); renderRewards();
+  });
   renderCategories();
   renderSimplefinSettings();
   render();
