@@ -395,6 +395,7 @@
   </div>
 
   <div class="card" id="rewardsCard" style="display:none">
+    <p class="hint" id="discoverCatsLine" style="margin:0 0 8px"></p>
     <details id="rewardsDetails" class="section-details">
       <summary><h2>🎁 Statement credits <span class="hint" id="rewardsSummaryExtra" style="margin:0"></span></h2></summary>
       <div id="rewardsBody"></div>
@@ -2710,6 +2711,7 @@
     if (prevPick) picker.value = prevPick;
     if (!profiles.length) {
       $("rewardsSummaryExtra").textContent = "· set up your cards";
+      $("discoverCatsLine").textContent = "";
       $("rewardsBody").innerHTML = '<p class="empty">Add a card below (or pick a preset) and this tracks which statement credits are still unused.</p>';
       $("rwCreditsList").innerHTML = "";
       return;
@@ -2750,6 +2752,13 @@
     $("rewardsSummaryExtra").textContent = unusedCredits
       ? "· " + money(unusedAmt) + " unused"
       : "· all used ✅";
+    var rotating = [];
+    profiles.forEach(function (p) {
+      (p.credits || []).forEach(function (c) {
+        if (c.period === "quarterly") rotating.push(p.card.split(" (")[0] + ": " + c.name.replace(/^5% rotating:\s*/, "5% on "));
+      });
+    });
+    $("discoverCatsLine").textContent = rotating.join(" · ");
     $("rwCreditsList").innerHTML = "";
     $("rewardsBody").querySelectorAll("[data-del-rw]").forEach(function (btn) {
       btn.addEventListener("click", function () {
