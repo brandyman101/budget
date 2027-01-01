@@ -3779,7 +3779,7 @@
       var line = rawLine.replace(/\s+/g, " ").trim().replace(/\s*⧫\s*$/, "");
       if (!line || line.length < 4) return;
       if (SKIP_LINE.test(line)) return;
-      if (/\b(payment|autopay|auto pay)\b/i.test(line)) return; // card payments, not spending
+      if (/\b(pymt|epayment|autopay|auto pay|payment received|mobile payment|online payment|payment - thank you|payment thank you)\b/i.test(line)) return; // card payments, not spending
       // amount at end of line: $1,234.56 or 1234.56, optional trailing - or CR
       var am = line.match(/\$?\s?([\d,]+\.\d{2})\s*(-|CR)?\s*$/i);
       if (!am) return;
@@ -3920,7 +3920,7 @@
     var chargeSign = 1;
     if (cols.amount !== -1) {
       for (var p = 0; p < data.length; p++) {
-        if (/\b(payment|autopay|auto pay)\b/i.test(data[p][cols.desc] || "")) {
+        if (/\b(pymt|epayment|autopay|auto pay|payment received|mobile payment|online payment|payment - thank you|payment thank you)\b/i.test(data[p][cols.desc] || "")) {
           var pa = csvAmount(data[p][cols.amount]);
           if (pa) { chargeSign = pa < 0 ? 1 : -1; break; }
         }
@@ -3934,7 +3934,7 @@
       desc = stripWalletPrefix(desc.replace(/(^|\s+)(pay over time|pay in full)$/i, "").trim());
       if (!date || !desc || desc.length < 2) return;
       if (/^(total|balance|payment)\b/i.test(desc)) return;
-      var isPayment = /\b(payment|autopay|auto pay)\b/i.test(desc);
+      var isPayment = /\b(pymt|epayment|autopay|auto pay|payment received|mobile payment|online payment|payment - thank you|payment thank you)\b/i.test(desc);
       var type, amount;
       if (cols.amount !== -1) {
         var raw = csvAmount(r[cols.amount]);
@@ -4000,7 +4000,7 @@
         var amt = parseFloat(tx.amount);
         if (!tx.posted || isNaN(amt) || amt === 0) { skipped++; return; }
         var desc = stripWalletPrefix(String(tx.description || tx.payee || "").replace(/\s+/g, " ").trim());
-        if (!desc || /(^|\s)(e?payment|autopay|auto pay)\b/i.test(desc)) { skipped++; return; }
+        if (!desc || /(^|\s)(pymt|epayment|autopay|auto pay|payment received|mobile payment|online payment|payment - thank you|payment thank you)\b/i.test(desc)) { skipped++; return; }
         var type = amt < 0 ? "expense" : "income";
         rows.push({
           date: new Date(tx.posted * 1000).toISOString().slice(0, 10),
